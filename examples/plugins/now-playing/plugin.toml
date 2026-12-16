@@ -1,0 +1,16 @@
+id = "dev.resonance.now-playing"
+name = "Now Playing File"
+version = "1.0.0"
+description = "Writes the current song to a text file (useful for streaming overlays) and adds a 'skip' action."
+author = "Resonance"
+exec = "now_playing.py"
+api_version = 1
+permissions = ["playback_events", "playback_control", "notifications"]
+
+[[actions]]
+id = "skip"
+label = "Skip Track"
+
+[[actions]]
+id = "where"
+label = "Show File Location"

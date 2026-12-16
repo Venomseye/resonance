@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Resonance
+GenericName=Music Player
+Comment=Offline music player with synced lyrics
+Exec=resonance %U
+Icon=dev.resonance.Player
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=music;player;lyrics;lrc;ttml;karaoke;
+MimeType=audio/flac;audio/mpeg;audio/ogg;audio/opus;audio/x-vorbis+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/wav;audio/x-wav;audio/x-wavpack;audio/x-ape;audio/aiff;audio/x-aiff;inode/directory;
+StartupNotify=true
+DBusActivatable=false
+X-GNOME-UsesNotifications=false

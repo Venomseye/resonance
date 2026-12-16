@@ -1,0 +1,7 @@
+/target
+/.sysroot
+/build
+/dist
+/.cargo
+__pycache__/
+*.pyc

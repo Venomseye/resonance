@@ -1,0 +1,12 @@
+id = "dev.resonance.lyrics-folder"
+name = "Lyrics Folder"
+version = "1.0.0"
+description = "Finds lyrics in a central folder (~/Lyrics by default) named 'Artist - Title.lrc', '.ttml', '.elrc', '.srt' or '.txt'."
+author = "Resonance"
+exec = "lyrics_folder.py"
+api_version = 1
+permissions = ["lyrics", "notifications"]
+
+[[actions]]
+id = "show-folder"
+label = "Show Lyrics Folder Path"

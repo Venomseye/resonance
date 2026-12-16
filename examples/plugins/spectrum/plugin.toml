@@ -1,0 +1,12 @@
+id = "dev.resonance.spectrum"
+name = "Spectrum Visualizer"
+version = "1.0.0"
+description = "A colourful live spectrum in its own window: rainbow bars, radial burst and flowing wave. Keys: 1/2/3 change style, F toggles fullscreen."
+author = "Resonance"
+exec = "spectrum.py"
+api_version = 1
+permissions = ["audio_spectrum", "playback_events"]
+
+[[actions]]
+id = "show"
+label = "Show Visualizer"
