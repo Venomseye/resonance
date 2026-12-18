@@ -129,6 +129,7 @@ jobs:
       - name: Publish AppImage
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           asset="$(find . -maxdepth 2 -type f -name 'Resonance-*-x86_64.AppImage' -print -quit)"
           if [ -z "$asset" ]; then
