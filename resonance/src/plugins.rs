@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 const LOG_LINES: usize = 200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+type PendingRequests = RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Disabled,
@@ -45,18 +47,7 @@ struct Proc {
     child: Child,
     stdin: mpsc::Sender<String>,
     next_id: Cell<u64>,
-    pending: Rc<RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>>,
-}
-
-struct PendingRequestCleanup {
-    pending: Rc<RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>>,
-    id: u64,
-}
-
-impl Drop for PendingRequestCleanup {
-    fn drop(&mut self) {
-        self.pending.borrow_mut().remove(&self.id);
-    }
+    pending: PendingRequests,
 }
 
 pub struct Entry {
@@ -277,7 +268,6 @@ impl PluginHost {
     ) -> impl std::future::Future<Output = Option<Result<Value, String>>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
         let mut ok = false;
-        let mut cleanup = None;
         if let Some(e) = self.entries.borrow().iter().find(|e| e.plugin.manifest.id == id)
             && let Some(p) = &e.proc
         {
@@ -285,18 +275,12 @@ impl PluginHost {
             p.next_id.set(rid + 1);
             p.pending.borrow_mut().insert(rid, tx);
             ok = p.stdin.send(plugin::request(rid, method, params)).is_ok();
-            cleanup = Some(PendingRequestCleanup {
-                pending: p.pending.clone(),
-                id: rid,
-            });
         }
         async move {
             if !ok {
                 return None;
             }
-            let result = glib::future_with_timeout(REQUEST_TIMEOUT, rx.recv()).await.ok()?.ok();
-            drop(cleanup);
-            result
+            glib::future_with_timeout(REQUEST_TIMEOUT, rx.recv()).await.ok()?.ok()
         }
     }
 
@@ -584,6 +568,6 @@ fn spawn(
         child,
         stdin: in_tx,
         next_id: Cell::new(1),
-        pending: Rc::default(),
+        pending: RefCell::default(),
     })
 }
