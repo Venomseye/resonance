@@ -52,6 +52,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set app version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          version="${TAG_NAME#v}"
+          version="${version#.}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag '$TAG_NAME' must be vX.Y.Z or v.X.Y.Z, optionally with SemVer prerelease/build metadata." >&2
+            exit 1
+          fi
+          VERSION="$version" python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          manifest = Path("resonance/Cargo.toml")
+          text = manifest.read_text()
+          updated, count = re.subn(
+              r'(?m)^version = "[^"]+"$',
+              f'version = "{os.environ["VERSION"]}"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit(f"Could not update package version in {manifest}")
+          manifest.write_text(updated)
+          PY
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
