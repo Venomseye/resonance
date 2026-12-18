@@ -241,18 +241,26 @@ impl Lyrics {
 
     /// Indices of lines sung at `pos` (overlapping lines, such as backing
     /// vocals or duets, are all returned). A line stays "active" for a short
-    /// moment after it ends so it doesn't dim the instant its last word ends.
+    /// moment after it ends so it doesn't dim the instant its last word ends,
+    /// but never once a line that begins at or after its end has started:
+    /// then the hand-over is immediate. Plain LRC lines end exactly where the
+    /// next one starts, so without this rule every change would show two
+    /// current lines for the whole linger time.
     pub fn active_lines(&self, pos: u64) -> Vec<usize> {
         if !self.synced {
             return Vec::new();
         }
         let started = self.lines.partition_point(|l| l.start <= pos);
-        // Lines are sorted by start; one that began long ago can still be
-        // running, so scan back until lines can no longer overlap `pos`.
+        // Lines are sorted by start, so the latest started line has the
+        // latest start of all the lines before it.
+        let latest_start = started.checked_sub(1).map(|i| self.lines[i].start);
+        let handed_over = |i: usize| started > i + 1 && latest_start.is_some_and(|s| s >= self.lines[i].end);
+        // One that began long ago can still be running, so scan back until
+        // lines can no longer overlap `pos`.
         let mut out: Vec<usize> = (0..started)
             .rev()
             .take_while(|&i| i + 12 >= started || self.lines[i].end + ACTIVE_LINGER_MS >= pos)
-            .filter(|&i| pos <= self.lines[i].end + ACTIVE_LINGER_MS)
+            .filter(|&i| pos <= self.lines[i].end + ACTIVE_LINGER_MS && !handed_over(i))
             .collect();
         out.reverse();
         out
@@ -538,6 +546,37 @@ mod tests {
         l.lines[2].end = 9_500;
         assert_eq!(l.active_lines(13_000), Vec::<usize>::new());
         assert!(parse("just\ntext", None).unwrap().active_lines(5).is_empty());
+    }
+
+    #[test]
+    fn abutting_lines_hand_over_without_a_shared_moment() {
+        // Plain LRC: every line ends exactly where the next one starts.
+        let l = parse("[00:01.00]a\n[00:04.00]b\n[00:07.00]c", None).unwrap();
+        assert_eq!(l.lines[0].end, 4_000);
+        assert_eq!(l.active_lines(3_999), vec![0]);
+        assert_eq!(l.active_lines(4_000), vec![1], "no overlap at the change");
+        assert_eq!(l.active_lines(4_100), vec![1]);
+        assert_eq!(l.active_lines(6_999), vec![1]);
+        assert_eq!(l.active_lines(7_000), vec![2]);
+    }
+
+    #[test]
+    fn a_line_still_lingers_into_a_real_gap() {
+        // Word-timed: "a" ends at 2.6 s, "b" starts at 4 s.
+        let l = parse("[00:01.00]<00:01.00>a<00:02.60>\n[00:04.00]<00:04.00>b<00:05.00>", None).unwrap();
+        assert_eq!(l.active_lines(2_600), vec![0]);
+        assert_eq!(l.active_lines(2_800), vec![0], "lingers briefly after its end");
+        assert_eq!(l.active_lines(3_000), Vec::<usize>::new(), "then the gap is empty");
+        assert_eq!(l.active_lines(4_000), vec![1]);
+    }
+
+    #[test]
+    fn a_short_gap_does_not_overlap_the_next_line() {
+        // "a" ends at 2.6 s and "b" starts 100 ms later, well inside the linger.
+        let l = parse("[00:01.00]<00:01.00>a<00:02.60>\n[00:02.70]<00:02.70>b<00:04.00>", None).unwrap();
+        assert_eq!(l.active_lines(2_650), vec![0]);
+        assert_eq!(l.active_lines(2_700), vec![1]);
+        assert_eq!(l.active_lines(2_800), vec![1]);
     }
 
     #[test]

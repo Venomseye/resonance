@@ -10,6 +10,8 @@ use resonance_core::palette::{self, Rgb};
 
 /// Seconds for the cross-fade between two covers.
 const FADE_SECS: f64 = 1.0;
+/// Minimum time between redraws (µs): about 30 frames a second at most.
+const DRAW_EVERY_US: i64 = 28_000;
 
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
@@ -67,6 +69,8 @@ mod imp {
         pub fade: f64,
         pub t: f64,
         pub last_us: i64,
+        /// Frame time of the last redraw (see `DRAW_EVERY_US`).
+        pub last_draw_us: i64,
     }
 
     impl Default for State {
@@ -80,6 +84,7 @@ mod imp {
                 fade: 1.0,
                 t: 0.0,
                 last_us: 0,
+                last_draw_us: 0,
             }
         }
     }
@@ -123,6 +128,13 @@ mod imp {
                     if st.fade >= 1.0 {
                         st.prev = None;
                     }
+                    // The lights drift a few pixels per second behind blurred
+                    // lyrics: redrawing the whole window on every frame of a
+                    // fast display buys nothing, so draw about 30 times a second.
+                    if now - st.last_draw_us < DRAW_EVERY_US {
+                        return glib::ControlFlow::Continue;
+                    }
+                    st.last_draw_us = now;
                 }
                 obj.queue_draw();
                 glib::ControlFlow::Continue
@@ -135,7 +147,11 @@ mod imp {
             if let Some(id) = self.tick.borrow_mut().take() {
                 id.remove();
             }
-            self.state.borrow_mut().last_us = 0;
+            {
+                let mut st = self.state.borrow_mut();
+                st.last_us = 0;
+                st.last_draw_us = 0;
+            }
             self.parent_unmap();
         }
 

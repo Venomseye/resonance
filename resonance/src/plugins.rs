@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 const LOG_LINES: usize = 200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+type PendingRequests = RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Disabled,
@@ -45,7 +47,7 @@ struct Proc {
     child: Child,
     stdin: mpsc::Sender<String>,
     next_id: Cell<u64>,
-    pending: RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>,
+    pending: PendingRequests,
 }
 
 pub struct Entry {

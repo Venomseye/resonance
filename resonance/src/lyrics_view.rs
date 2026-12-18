@@ -6,13 +6,14 @@
 //!   word being sung lifts a little and glows;
 //! * the current line is large and bright, other lines shrink, dim and blur
 //!   with their distance from it;
-//! * when the line changes the list glides so the current line settles a bit
-//!   above the middle, each line starting slightly after its neighbour (a wave);
+//! * when the line changes the list glides so the current line settles in the
+//!   middle, each line starting slightly after its neighbour (a wave);
 //! * long instrumental parts show three softly pulsing dots;
 //! * the fill is a pure function of the playback position: pausing freezes it
 //!   and a seek jumps straight to the right place.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
@@ -24,10 +25,18 @@ use resonance_core::lyrics::{Alignment, Line, Lyrics, Word};
 /// Vertical padding inside a line block and gap between blocks (px, scale 1).
 const PAD_V: f32 = 10.0;
 const GAP: f32 = 2.0;
-/// Where the current line's top settles, as a fraction of the view height.
-const ALIGN: f32 = 0.30;
 const TOP_PAD: f32 = 28.0;
-const MAX_TEXT_W: f32 = 760.0;
+/// Column width up to which the type keeps its normal size.
+const NORMAL_TEXT_W: f32 = 760.0;
+const MAX_TEXT_W: f32 = 1080.0;
+/// How much larger the type may get on big views.
+const MAX_GROW: f32 = 1.3;
+/// A line starts fading this close to the top edge.
+const TOP_FADE: f32 = 24.0;
+/// Brightness of a hovered line.
+const HOVER_ALPHA: f32 = 0.9;
+/// "Looking for Lyrics…" only appears if loading takes longer than this.
+const LOADING_DELAY: Duration = Duration::from_millis(1000);
 const SIDE_PAD: f32 = 36.0;
 /// Right margin keeps the text away from the window edge.
 const RIGHT_PAD: f32 = 64.0;
@@ -240,6 +249,25 @@ fn lift_curve(p: f32, since_end_ms: f64) -> f32 {
     }
 }
 
+/// Text column width and font size for a lyrics area of `w` x `h`. At normal
+/// sizes the type stops at 40 px; on big views it grows with the column.
+fn metrics(w: f32, h: f32) -> (f32, f32) {
+    let avail = (w - SIDE_PAD - RIGHT_PAD).max(120.0);
+    let grow = (avail / NORMAL_TEXT_W).min(h / 720.0).clamp(1.0, MAX_GROW);
+    let text_w = avail.min(MAX_TEXT_W);
+    let base = (text_w / 15.0).clamp(26.0, 40.0) * grow;
+    (text_w, base)
+}
+
+/// Opacity multiplier for a line spanning `top..bottom` in a view `view_h`
+/// tall. It reaches zero before either edge could cut the line off.
+fn edge_fade(top: f32, bottom: f32, view_h: f32) -> f32 {
+    let bottom_zone = (view_h * 0.15).clamp(40.0, 130.0);
+    let from_top = (top / TOP_FADE).clamp(0.0, 1.0);
+    let from_bottom = ((view_h - bottom) / bottom_zone).clamp(0.0, 1.0);
+    from_top.min(from_bottom)
+}
+
 // --- layout ---------------------------------------------------------------
 
 struct WordBox {
@@ -265,6 +293,8 @@ struct LineView {
     extras: Vec<(pango::Layout, f32)>,
     /// Content height at scale 1 (without vertical padding).
     h: f32,
+    /// Empty leading under the last row, ignored when centring the line.
+    trail: f32,
     end_aligned: bool,
     dots: bool,
     y: Tween,
@@ -292,7 +322,8 @@ fn text_size(l: &pango::Layout) -> (f32, f32) {
     (w as f32 / SCALE, h as f32 / SCALE)
 }
 
-/// Lay out timed words into wrapped rows. Returns the boxes and the height.
+/// Lay out timed words into wrapped rows. Returns the boxes, the height and
+/// the empty leading under the last row.
 fn flow_words(
     widget: &gtk::Widget,
     words: &[Word],
@@ -300,7 +331,7 @@ fn flow_words(
     weight: pango::Weight,
     max_w: f32,
     end: bool,
-) -> (Vec<WordBox>, f32) {
+) -> (Vec<WordBox>, f32, f32) {
     struct M {
         layout: pango::Layout,
         w: f32,
@@ -330,11 +361,12 @@ fn flow_words(
         })
         .collect();
     if ms.is_empty() {
-        return (Vec::new(), 0.0);
+        return (Vec::new(), 0.0, 0.0);
     }
     let items: Vec<(f32, bool)> = ms.iter().map(|m| (m.w, m.brk)).collect();
     let rows = wrap(&items, space, max_w);
-    let row_h = ms.iter().map(|m| m.h).fold(0.0, f32::max) * 1.08;
+    let glyph_h = ms.iter().map(|m| m.h).fold(0.0, f32::max);
+    let row_h = glyph_h * 1.08;
     let mut placed: Vec<Option<(f32, f32)>> = vec![None; ms.len()];
     for (r, row) in rows.iter().enumerate() {
         let row_w: f32 = row
@@ -364,7 +396,7 @@ fn flow_words(
             }
         })
         .collect();
-    (boxes, height)
+    (boxes, height, row_h - glyph_h)
 }
 
 fn build_line(
@@ -385,6 +417,7 @@ fn build_line(
         bg_y: 0.0,
         extras: Vec::new(),
         h: DOTS_H,
+        trail: 0.0,
         end_aligned,
         dots,
         y: Tween::at(0.0),
@@ -414,12 +447,13 @@ fn build_line(
         cursor = text_size(&layout).1;
         lv.main = Flow::Text(layout);
     } else {
-        let (boxes, h) = flow_words(widget, &line.words, base, weight, text_w, end_aligned);
+        let (boxes, h, trail) = flow_words(widget, &line.words, base, weight, text_w, end_aligned);
         cursor = h;
+        lv.trail = trail;
         lv.main = Flow::Words(boxes);
     }
     if !line.background.is_empty() {
-        let (boxes, h) = flow_words(
+        let (boxes, h, trail) = flow_words(
             widget,
             &line.background,
             base * 0.6,
@@ -431,6 +465,7 @@ fn build_line(
             cursor += 4.0;
             lv.bg_y = cursor;
             cursor += h;
+            lv.trail = trail;
             lv.bg = Flow::Words(boxes);
         }
     }
@@ -455,6 +490,9 @@ fn build_line(
     if translation && let Some(t) = &line.translation {
         let e = extra(t, &mut cursor);
         lv.extras.push(e);
+    }
+    if !lv.extras.is_empty() {
+        lv.trail = 0.0;
     }
     lv.h = cursor;
     lv
@@ -595,9 +633,8 @@ impl LyricsCanvas {
 
     pub fn set_position(&self, pos_ms: u64) {
         let mut st = self.imp().st.borrow_mut();
-        if (st.pos - pos_ms as f64).abs() > 0.5 {
-            st.dirty = true;
-        }
+        // No redraw is requested here: the next frame compares the new
+        // position with the last one and redraws only if it changes the picture.
         st.pos = pos_ms as f64;
         st.pos_us = glib::monotonic_time();
     }
@@ -627,12 +664,11 @@ impl LyricsCanvas {
         st.needs_layout = false;
         st.w = w;
         st.h = h;
-        let text_w = (w - SIDE_PAD - RIGHT_PAD).clamp(120.0, MAX_TEXT_W);
+        let (text_w, base) = metrics(w, h);
         // Center the text column in the available width, biased left a bit
         // so the right margin stays generous.
         st.text_w = text_w;
         st.x0 = SIDE_PAD + ((w - SIDE_PAD - RIGHT_PAD - text_w) / 2.0).max(0.0);
-        let base = (text_w / 15.0).clamp(26.0, 40.0);
         let (tr, ro) = st.opts;
         let lines: Vec<LineView> = st
             .lyrics
@@ -674,13 +710,18 @@ impl LyricsCanvas {
         let jumped = (est - st.est).abs() > 1200.0 || st.force_snap;
         let moved = (est - st.est).abs() > 0.01;
         st.est = est;
-        let mut busy = st.dirty || moved;
+        let mut busy = st.dirty;
         st.dirty = false;
 
         if st.sync_active(now, est, jumped) {
             st.force_snap = false;
             busy = true;
         }
+        // The position only changes what is drawn for word-timed lines and
+        // the break dots. Plain line-synced lyrics stay still between line
+        // changes, so they are not redrawn every frame.
+        let clock_matters = st.clock_matters();
+        busy |= moved && clock_matters;
 
         let hovered = st.hovered;
         for (i, lv) in st.lines.iter_mut().enumerate() {
@@ -708,7 +749,8 @@ impl LyricsCanvas {
         }
         if st.playing {
             st.pulse += dt;
-            busy = true;
+            // The pulse is only visible on the break dots.
+            busy |= st.dots_active();
         }
         busy
     }
@@ -793,7 +835,12 @@ impl State {
         }
         self.content_h = cursor;
         let scroll = match (self.synced, self.anchor) {
-            (true, Some(a)) => tops[a] - self.h * ALIGN,
+            // The middle of the current line goes to the middle of the view.
+            (true, Some(a)) => {
+                let lv = &self.lines[a];
+                let visible_h = (lv.h - lv.trail + 2.0 * PAD_V) * styles[a].scale * styles[a].hm;
+                tops[a] + visible_h / 2.0 - self.h / 2.0
+            }
             _ => -TOP_PAD,
         };
         let a = self.anchor.unwrap_or(0);
@@ -818,6 +865,23 @@ impl State {
         self.lines.iter().position(|lv| {
             let (t, b) = lv.rect.get();
             y >= t && y <= b && lv.alpha.to > 0.0
+        })
+    }
+
+    /// Is an instrumental-break line (three pulsing dots) being sung?
+    fn dots_active(&self) -> bool {
+        self.active.iter().any(|&i| self.lines.get(i).is_some_and(|lv| lv.dots))
+    }
+
+    /// Does the playback position change what is drawn right now? Only word
+    /// timing (the fill, the lift) and the break dots depend on it; a line
+    /// that is no longer sung is static, and plain lines never depend on it.
+    /// Fades and moves after a line changes are covered by their animations.
+    fn clock_matters(&self) -> bool {
+        self.active.iter().any(|&i| {
+            self.lines
+                .get(i)
+                .is_some_and(|lv| lv.dots || matches!(lv.main, Flow::Words(_)) || matches!(lv.bg, Flow::Words(_)))
         })
     }
 
@@ -914,37 +978,32 @@ fn white(a: f32) -> gdk::RGBA {
 
 fn draw_line(snap: &gtk::Snapshot, st: &State, lv: &LineView, _i: usize, now: f64, view_h: f32) {
     let hm = lv.hm.get(now);
-    let alpha = lv.alpha.get(now);
-    if hm < 0.02 || alpha < 0.01 {
-        lv.rect.set((-1e5, -1e5));
-        return;
-    }
     let sc = lv.scale.get(now);
     let y = lv.y.get(now) + st.user_off;
     let block_h = (lv.h + 2.0 * PAD_V) * sc * hm;
-    if y + block_h < -30.0 || y > view_h + 30.0 {
+    let focus = lv.focus.get(now);
+    // The centred, sung line never fades, even if the view is tiny.
+    let keep = if st.user_off == 0.0 { focus } else { 0.0 };
+    let fade = edge_fade(y, y + block_h, view_h).max(keep);
+    // Hovering brightens and sharpens the line; only sung lines get a box.
+    let rest = lv.alpha.get(now);
+    let alpha = (rest + (HOVER_ALPHA - rest).max(0.0) * lv.hover) * fade;
+    if hm < 0.02 || alpha < 0.01 {
         lv.rect.set((-1e5, -1e5));
         return;
     }
     lv.rect.set((y, y + block_h));
 
-    // Soft rounded box under the line(s) being sung, and a fainter one on hover.
-    let focus = lv.focus.get(now);
-    let box_a = (0.11 * focus).max(0.07 * lv.hover);
+    // Soft rounded box under the line(s) being sung, always the column's width.
+    let box_a = 0.11 * focus * fade;
     if box_a > 0.005 && !lv.dots {
-        let w = st.text_w * sc + 40.0;
-        let x = if lv.end_aligned {
-            st.x0 + st.text_w - st.text_w * sc - 20.0
-        } else {
-            st.x0 - 20.0
-        };
-        let r = graphene::Rect::new(x, y, w, block_h);
+        let r = graphene::Rect::new(st.x0 - 20.0, y, st.text_w + 40.0, block_h);
         snap.push_rounded_clip(&gsk::RoundedRect::from_rect(r, 18.0));
         snap.append_color(&white(box_a), &r);
         snap.pop();
     }
 
-    let blur = lv.blur.get(now);
+    let blur = lv.blur.get(now) * (1.0 - lv.hover);
     snap.save();
     let ox = if lv.end_aligned { st.x0 + st.text_w } else { st.x0 };
     snap.translate(&graphene::Point::new(ox, y + PAD_V * sc));
@@ -1060,6 +1119,8 @@ pub struct LyricsView {
     canvas: LyricsCanvas,
     status: adw::StatusPage,
     has: std::cell::Cell<bool>,
+    /// Bumped on every content change, to cancel a pending loading message.
+    generation: std::cell::Cell<u64>,
 }
 
 impl LyricsView {
@@ -1071,12 +1132,8 @@ impl LyricsView {
             .build();
         status.add_css_class("compact");
         status.add_css_class("lyrics-status");
-        let root = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(250)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        // No transition: a status message must never show over lyrics.
+        let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(&canvas, Some("lyrics"));
         root.add_named(&status, Some("status"));
         root.set_visible_child_name("status");
@@ -1085,6 +1142,7 @@ impl LyricsView {
             canvas,
             status,
             has: std::cell::Cell::new(false),
+            generation: std::cell::Cell::new(0),
         })
     }
 
@@ -1096,7 +1154,32 @@ impl LyricsView {
         self.canvas.set_options(translation, romanization);
     }
 
+    /// Blank the page while lyrics load, and only say so if it takes a while.
+    pub fn show_loading(self: &Rc<Self>) {
+        self.has.set(false);
+        self.canvas.set_lyrics(None);
+        self.root.set_visible_child_name("lyrics");
+        let generation = self.next_generation();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(LOADING_DELAY, move || {
+            if let Some(view) = weak.upgrade()
+                && view.generation.get() == generation
+            {
+                view.status.set_title("Looking for Lyrics…");
+                view.status.set_description(None);
+                view.root.set_visible_child_name("status");
+            }
+        });
+    }
+
+    fn next_generation(&self) -> u64 {
+        let next = self.generation.get() + 1;
+        self.generation.set(next);
+        next
+    }
+
     pub fn show_status(&self, title: &str, description: &str) {
+        self.next_generation();
         self.has.set(false);
         self.canvas.set_lyrics(None);
         self.status.set_title(title);
@@ -1105,6 +1188,7 @@ impl LyricsView {
     }
 
     pub fn set_lyrics(self: &Rc<Self>, lyrics: Lyrics) {
+        self.next_generation();
         self.has.set(true);
         self.canvas.set_lyrics(Some(lyrics));
         self.root.set_visible_child_name("lyrics");
@@ -1203,6 +1287,73 @@ mod tests {
         // A single word wider than the column still gets its own row.
         assert_eq!(wrap(&[(300.0, false)], 10.0, 100.0), vec![vec![0]]);
         assert!(wrap(&[], 10.0, 100.0).is_empty());
+    }
+
+    fn bare_line(main: Flow, dots: bool) -> LineView {
+        LineView {
+            line: Line::default(),
+            main,
+            bg: Flow::None,
+            bg_y: 0.0,
+            extras: Vec::new(),
+            h: 10.0,
+            trail: 0.0,
+            end_aligned: false,
+            dots,
+            y: Tween::at(0.0),
+            scale: Tween::at(1.0),
+            alpha: Tween::at(1.0),
+            blur: Tween::at(0.0),
+            focus: Tween::at(0.0),
+            hm: Tween::at(1.0),
+            hover: 0.0,
+            rect: std::cell::Cell::new((-1e5, -1e5)),
+        }
+    }
+
+    #[test]
+    fn position_only_matters_for_words_and_break_dots() {
+        let mut st = State {
+            // Plain line (no layout needed here), a word-timed line, a break.
+            lines: vec![
+                bare_line(Flow::None, false),
+                bare_line(Flow::Words(Vec::new()), false),
+                bare_line(Flow::None, true),
+            ],
+            ..State::default()
+        };
+        st.active = vec![0];
+        assert!(!st.clock_matters(), "a plain line is static between changes");
+        assert!(!st.dots_active());
+        st.active = vec![0, 1];
+        assert!(st.clock_matters(), "word fill follows the position");
+        st.active = vec![2];
+        assert!(st.clock_matters() && st.dots_active(), "dots follow the position");
+        st.active = Vec::new();
+        assert!(
+            !st.clock_matters() && !st.dots_active(),
+            "nothing sung, nothing to redraw"
+        );
+    }
+
+    #[test]
+    fn type_grows_only_on_big_views() {
+        assert_eq!(metrics(700.0, 900.0), (600.0, 40.0));
+        assert_eq!(
+            metrics(1600.0, 600.0),
+            (1080.0, 40.0),
+            "short views keep the normal size"
+        );
+        assert_eq!(metrics(1600.0, 900.0), (1080.0, 50.0));
+    }
+
+    #[test]
+    fn lines_are_invisible_before_an_edge_cuts_them() {
+        assert_eq!(edge_fade(300.0, 360.0, 800.0), 1.0);
+        assert_eq!(edge_fade(760.0, 800.0, 800.0), 0.0);
+        assert_eq!(edge_fade(-10.0, 50.0, 800.0), 0.0);
+        let near = edge_fade(700.0, 750.0, 800.0);
+        assert!(near > 0.0 && near < 1.0);
     }
 
     #[test]
