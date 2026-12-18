@@ -95,11 +95,23 @@ pub fn eq_bars() -> gtk::DrawingArea {
         }
         let _ = cr.fill();
     });
-    area.add_tick_callback(|a, _| {
-        if a.is_mapped() {
+    // Animate only while on screen: a tick callback keeps the frame clock
+    // running even when its widget is hidden.
+    let tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+    let started = tick.clone();
+    area.connect_map(move |a| {
+        let id = a.add_tick_callback(|a, _| {
             a.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        if let Some(old) = started.replace(Some(id)) {
+            old.remove();
         }
-        glib::ControlFlow::Continue
+    });
+    area.connect_unmap(move |_| {
+        if let Some(id) = tick.take() {
+            id.remove();
+        }
     });
     area
 }
@@ -416,12 +428,21 @@ pub fn build(app: &adw::Application) -> Ui {
     sort_buttons[2].button.set_halign(gtk::Align::Start);
     sort_buttons[3].button.set_width_request(TIME_COL_W);
     sort_buttons[3].button.set_halign(gtk::Align::End);
+    sort_buttons[3].button.set_hexpand(true);
+    for i in [1, 3] {
+        sort_buttons[i].button.add_css_class("end");
+    }
+    // Fixed slots as wide as the row columns, whatever the buttons' margins.
+    let album_head = gtk::Box::builder().width_request(ALBUM_COL_W).hexpand(false).build();
+    album_head.append(&sort_buttons[2].button);
+    let time_head = gtk::Box::builder().width_request(TIME_COL_W).hexpand(false).build();
+    time_head.append(&sort_buttons[3].button);
     let songs_header = gtk::Box::builder().spacing(14).build();
     songs_header.add_css_class("songs-header");
     songs_header.append(&header_left);
-    songs_header.append(&sort_buttons[2].button);
-    songs_header.append(&sort_buttons[3].button);
-    compact.register(&sort_buttons[2].button);
+    songs_header.append(&album_head);
+    songs_header.append(&time_head);
+    compact.register(&album_head);
     let songs_list_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     songs_list_box.append(&songs_header);
     songs_list_box.append(&songs_scroller);
@@ -542,6 +563,7 @@ pub fn build(app: &adw::Application) -> Ui {
     np_cover.frame.add_css_class("np-cover");
     let np_title = gtk::Label::builder()
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .justify(gtk::Justification::Center)
         .lines(2)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -549,6 +571,7 @@ pub fn build(app: &adw::Application) -> Ui {
     np_title.add_css_class("np-title");
     let np_artist = gtk::Label::builder()
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .justify(gtk::Justification::Center)
         .lines(2)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -556,7 +579,10 @@ pub fn build(app: &adw::Application) -> Ui {
     np_artist.add_css_class("np-artist");
     let np_source = gtk::Label::builder()
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .justify(gtk::Justification::Center)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     np_source.add_css_class("np-source");
 
@@ -622,15 +648,45 @@ pub fn build(app: &adw::Application) -> Ui {
         .margin_bottom(18)
         .build();
     np_side.add_css_class("np-side");
+    // The text sits over a blank block with the most lines it can have, so
+    // this column is the same size for every song and the cover never moves.
+    let reserve = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for class in ["np-title", "np-artist", "np-source"] {
+        let two_lines = gtk::Label::new(Some(" \n "));
+        two_lines.add_css_class(class);
+        reserve.append(&two_lines);
+    }
+    reserve.append(&gtk::Box::builder().height_request(48).build());
+    let text_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    text_box.append(&np_title);
+    text_box.append(&np_artist);
+    text_box.append(&np_source);
+    text_box.append(&offset_button);
+    let np_text = gtk::Overlay::new();
+    np_text.set_child(Some(&reserve));
+    np_text.add_overlay(&text_box);
     np_side.append(&np_cover.frame);
-    np_side.append(&np_title);
-    np_side.append(&np_artist);
-    np_side.append(&np_source);
-    np_side.append(&offset_button);
+    np_side.append(&np_text);
 
     let np_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     np_content.append(&np_side);
     np_content.append(&lyrics.root);
+    // Keep cover and lyrics together in the middle of very wide windows.
+    let np_clamp = adw::Clamp::builder()
+        .maximum_size(1550)
+        .tightening_threshold(1550)
+        .child(&np_content)
+        .vexpand(true)
+        .build();
+    // A blank strip as tall as the header: the glow runs behind the menu, the
+    // lyrics stop below it.
+    let header_space = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let header_height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+    header_height.add_widget(&header);
+    header_height.add_widget(&header_space);
+    let np_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    np_page.append(&header_space);
+    np_page.append(&np_clamp);
     let nothing = adw::StatusPage::builder()
         .icon_name("audio-x-generic-symbolic")
         .title("Nothing Playing")
@@ -642,7 +698,7 @@ pub fn build(app: &adw::Application) -> Ui {
         .transition_duration(250)
         .build();
     np_stack.add_named(&nothing, Some("nothing"));
-    np_stack.add_named(&np_content, Some("playing"));
+    np_stack.add_named(&np_page, Some("playing"));
     np_stack.set_vexpand(true);
     let np_overlay = gtk::Overlay::new();
     np_overlay.add_css_class("now-playing");
@@ -823,7 +879,12 @@ pub fn build(app: &adw::Application) -> Ui {
     for prop in ["width-request", "height-request"] {
         short.add_setter(&np_cover.frame, prop, Some(&150.to_value()));
     }
-    for b in [tiny, narrow, short] {
+    // Big windows: a larger cover.
+    let wide = bp("min-width: 1400sp and min-height: 850sp");
+    for prop in ["width-request", "height-request"] {
+        wide.add_setter(&np_cover.frame, prop, Some(&320.to_value()));
+    }
+    for b in [tiny, narrow, short, wide] {
         window.add_breakpoint(b);
     }
 

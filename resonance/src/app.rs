@@ -3,6 +3,7 @@
 //! MPRIS and plugins together.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -127,9 +128,9 @@ pub struct Inner {
     /// Songs list uses them to mark the playing row.
     now_path: Rc<RefCell<Option<PathBuf>>>,
     playing_flag: Rc<Cell<bool>>,
-    /// Bumped whenever the playing song or play state changes; visible
-    /// song rows listen to it and update their playing marker.
-    playing_rev: gtk::Adjustment,
+    /// Songs-list rows currently bound to a song, updated when the playing
+    /// song or play state changes.
+    song_rows: RefCell<HashMap<gtk::Box, PathBuf>>,
     songs_sort: Cell<Option<(usize, bool)>>,
     queue_now_row: RefCell<Option<gtk::Box>>,
     audio_info: RefCell<Option<AudioInfo>>,
@@ -165,7 +166,7 @@ impl App {
         let paths = Paths::new();
         let settings = Settings::load(&paths.settings);
         let ui = ui::build(gapp);
-        let accent = AccentManager::new(&ui.window);
+        let accent = AccentManager::new();
         let host = PluginHost::new(paths.plugins.clone(), paths.plugin_data.clone());
 
         let mut queue = Queue::new();
@@ -211,7 +212,7 @@ impl App {
                 accent,
                 now_path: Rc::default(),
                 playing_flag: Rc::default(),
-                playing_rev: gtk::Adjustment::new(0.0, 0.0, 1e12, 1.0, 1.0, 0.0),
+                song_rows: RefCell::default(),
                 songs_sort: Cell::new(None),
                 queue_now_row: RefCell::default(),
                 audio_info: RefCell::default(),
@@ -522,16 +523,6 @@ impl App {
                 if let Some(sw) = song_widgets(&row) {
                     app.ui.compact.register(&sw.album);
                 }
-                // Keep the playing marker in sync without rebinding the row.
-                let (item_weak, row_weak, w2) = (item.downgrade(), row.downgrade(), w.clone());
-                app.playing_rev.connect_value_changed(move |_| {
-                    if let (Some(app), Some(item), Some(row)) = (up(&w2), item_weak.upgrade(), row_weak.upgrade())
-                        && let Some(data) = item.item()
-                        && let Some(path) = boxed::<SongItem>(&data).map(|s| s.track.path.clone())
-                    {
-                        app.apply_playing(&row, &path);
-                    }
-                });
             }
             item.set_child(Some(&row));
         });
@@ -553,6 +544,7 @@ impl App {
             sw.album.set_text(&track.album);
             sw.time.set_text(&format_time(track.duration_ms));
             app.apply_playing(&row, &track.path);
+            app.song_rows.borrow_mut().insert(row.clone(), track.path.clone());
             sw.cover.set(None);
             let bound = data.clone();
             let item_weak = item.downgrade();
@@ -562,6 +554,15 @@ impl App {
                     sw.cover.set(c.as_ref().map(|c| &c.texture));
                 }
             });
+        });
+        let w = self.weak();
+        factory.connect_unbind(move |_, obj| {
+            let (Some(app), Some(item)) = (up(&w), obj.downcast_ref::<gtk::ListItem>()) else {
+                return;
+            };
+            if let Some(row) = item.child().and_downcast::<gtk::Box>() {
+                app.song_rows.borrow_mut().remove(&row);
+            }
         });
         self.ui.songs_view.set_factory(Some(&factory));
 
@@ -644,9 +645,18 @@ impl App {
         }
     }
 
-    /// The playing song or play state changed: tell the visible rows.
+    /// The playing song or play state changed: update the bound rows. Their
+    /// number is capped by the list view, however far it has been scrolled.
     fn notify_playing(&self) {
-        self.playing_rev.set_value(self.playing_rev.value() + 1.0);
+        let rows: Vec<(gtk::Box, PathBuf)> = self
+            .song_rows
+            .borrow()
+            .iter()
+            .map(|(row, path)| (row.clone(), path.clone()))
+            .collect();
+        for (row, path) in rows {
+            self.apply_playing(&row, &path);
+        }
     }
 
     /// The song or its play state changed: update the marker on the song's row.
@@ -1945,7 +1955,7 @@ impl App {
             s.lyrics_source.clear();
             s.lyrics_token
         };
-        self.ui.lyrics.show_status("Looking for Lyrics…", "");
+        self.ui.lyrics.show_loading();
         self.ui.np_source.set_text("");
         self.update_offset_label();
         let w = self.weak();
@@ -2653,6 +2663,8 @@ fn build_song_row() -> gtk::Box {
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .width_request(ui::ALBUM_COL_W)
+        // Natural width stays at the column width however long the name is.
+        .max_width_chars(1)
         .build();
     album.add_css_class("song-album");
     let time = gtk::Label::builder().xalign(1.0).width_request(ui::TIME_COL_W).build();
