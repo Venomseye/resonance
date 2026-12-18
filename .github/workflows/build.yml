@@ -126,7 +126,24 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Resonance-AppImage
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: Resonance-*-x86_64.AppImage
-          generate_release_notes: true
+      - name: Publish AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="$(find . -maxdepth 2 -type f -name 'Resonance-*-x86_64.AppImage' -print -quit)"
+          if [ -z "$asset" ]; then
+            echo "Downloaded workflow artifact contains no AppImage." >&2
+            exit 1
+          fi
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$asset" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$asset" --generate-notes --verify-tag
+          fi
+
+          asset_name="${asset##*/}"
+          if ! gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq "$asset_name"; then
+            echo "Release $GITHUB_REF_NAME is missing $asset_name after upload." >&2
+            exit 1
+          fi
