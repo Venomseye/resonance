@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version tag to rebuild and publish (for example v0.1.1)"
+        required: false
+        type: string
 
 concurrency:
   group: build-${{ github.ref }}
@@ -20,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Install system dependencies
         run: |
@@ -51,11 +58,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Set app version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version="${TAG_NAME#v}"
           version="${version#.}"
@@ -117,7 +126,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     needs: appimage
     runs-on: ubuntu-24.04
     permissions:
@@ -130,6 +139,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           asset="$(find . -maxdepth 2 -type f -name 'Resonance-*-x86_64.AppImage' -print -quit)"
           if [ -z "$asset" ]; then
@@ -137,14 +147,14 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$asset" --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$asset" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$asset" --generate-notes --verify-tag
+            gh release create "$RELEASE_TAG" "$asset" --generate-notes --verify-tag
           fi
 
           asset_name="${asset##*/}"
-          if ! gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq "$asset_name"; then
-            echo "Release $GITHUB_REF_NAME is missing $asset_name after upload." >&2
+          if ! gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$asset_name"; then
+            echo "Release $RELEASE_TAG is missing $asset_name after upload." >&2
             exit 1
           fi
