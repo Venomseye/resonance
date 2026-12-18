@@ -31,7 +31,7 @@ Everything runs locally. The app makes no network requests.
 ## Look and feel
 
 Resonance uses a dark theme only. The accent colour (progress bar, active row, buttons) is taken
-from the album art of the playing song and fades to the new colour on song change. The lyrics page
+from the album art of the playing song and switches when the song changes. The lyrics page
 has a drifting, blurred glow in the cover's colours and word-by-word feathered highlighting.
 Search sits in a single bar under the tabs and is hidden on the Lyrics and Queue pages. Click the
 format badge (for example `FLAC · Hi-Res · 24-bit/48 kHz`) or the info button in the bottom bar to
