@@ -21,7 +21,18 @@ use serde_json::{Value, json};
 const LOG_LINES: usize = 200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-type PendingRequests = RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>;
+type PendingRequests = Rc<RefCell<HashMap<u64, async_channel::Sender<Result<Value, String>>>>>;
+
+struct PendingRequest {
+    pending: PendingRequests,
+    id: u64,
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.pending.borrow_mut().remove(&self.id);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -267,19 +278,24 @@ impl PluginHost {
         params: Value,
     ) -> impl std::future::Future<Output = Option<Result<Value, String>>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
-        let mut ok = false;
-        if let Some(e) = self.entries.borrow().iter().find(|e| e.plugin.manifest.id == id)
+        let pending_request = if let Some(e) = self.entries.borrow().iter().find(|e| e.plugin.manifest.id == id)
             && let Some(p) = &e.proc
         {
             let rid = p.next_id.get();
             p.next_id.set(rid + 1);
-            p.pending.borrow_mut().insert(rid, tx);
-            ok = p.stdin.send(plugin::request(rid, method, params)).is_ok();
-        }
-        async move {
-            if !ok {
-                return None;
+            let pending = p.pending.clone();
+            pending.borrow_mut().insert(rid, tx);
+            if p.stdin.send(plugin::request(rid, method, params)).is_ok() {
+                Some(PendingRequest { pending, id: rid })
+            } else {
+                pending.borrow_mut().remove(&rid);
+                None
             }
+        } else {
+            None
+        };
+        async move {
+            let _pending_request = pending_request?;
             glib::future_with_timeout(REQUEST_TIMEOUT, rx.recv()).await.ok()?.ok()
         }
     }
@@ -568,6 +584,25 @@ fn spawn(
         child,
         stdin: in_tx,
         next_id: Cell::new(1),
-        pending: RefCell::default(),
+        pending: Rc::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_request_removes_entry_when_dropped() {
+        let pending = PendingRequests::default();
+        let (tx, _rx) = async_channel::bounded(1);
+        pending.borrow_mut().insert(1, tx);
+
+        drop(PendingRequest {
+            pending: pending.clone(),
+            id: 1,
+        });
+
+        assert!(pending.borrow().is_empty());
+    }
 }
