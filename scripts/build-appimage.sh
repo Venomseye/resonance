@@ -133,15 +133,15 @@ hook="$APPDIR/apprun-hooks/linuxdeploy-plugin-gtk.sh"
 sed -i \
   -e '/^export GDK_BACKEND=/d' \
   -e '/^export GTK_THEME=/d' \
-  -e 's|^export XDG_DATA_DIRS=.*|export XDG_DATA_DIRS="/usr/local/share:/usr/share:$APPDIR/usr/share:${XDG_DATA_DIRS:-}"|' \
+  -e 's|^export XDG_DATA_DIRS=.*|export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/local/share:/usr/share:${XDG_DATA_DIRS:-}"|' \
   "$hook"
 if grep -qE '^export (GDK_BACKEND|GTK_THEME)=' "$hook"; then
   echo "Failed to patch $hook" >&2
   exit 1
 fi
-# Prefer the host icon theme to match a regular GTK build, retaining bundled
-# assets as a fallback on systems without them.
-if ! grep -Fq 'export XDG_DATA_DIRS="/usr/local/share:/usr/share:$APPDIR/usr/share:${XDG_DATA_DIRS:-}"' "$hook"; then
+# Prefer bundled app assets so the application icon cannot be shadowed by a
+# stale or low-resolution host copy; keep host data available as a fallback.
+if ! grep -Fq 'export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/local/share:/usr/share:${XDG_DATA_DIRS:-}"' "$hook"; then
   echo "Failed to set the AppImage data search order" >&2
   exit 1
 fi
