@@ -1,6 +1,6 @@
 [package]
 name = "resonance-core"
-version = "0.1.3"
+version = "0.1.301"
 edition = "2024"
 
 [dependencies]
