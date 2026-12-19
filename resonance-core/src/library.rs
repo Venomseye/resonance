@@ -85,11 +85,17 @@ impl Track {
 }
 
 /// `file://` URI with percent-encoding of reserved bytes.
+///
+/// On Windows, `C:\Music\a.mp3` becomes `file:///C:/Music/a.mp3`.
 pub fn path_to_uri(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");
-    for &b in path.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+    let windows = cfg!(windows);
+    if windows {
+        out.push('/');
+    }
+    for &b in path.as_os_str().as_encoded_bytes() {
+        let b = if windows && b == b'\\' { b'/' } else { b };
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) || (windows && b == b':') {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -97,7 +103,6 @@ pub fn path_to_uri(path: &Path) -> String {
     }
     out
 }
-
 pub fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -336,10 +341,19 @@ pub fn albums<T: std::borrow::Borrow<Track>>(tracks: &[T]) -> Vec<Album> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn uri_encoding() {
         assert_eq!(path_to_uri(Path::new("/a b/c#d.mp3")), "file:///a%20b/c%23d.mp3");
         assert_eq!(path_to_uri(Path::new("/é")), "file:///%C3%A9");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn uri_encoding_windows() {
+        assert_eq!(
+            path_to_uri(Path::new(r"C:\My Music\a#b.mp3")),
+            "file:///C:/My%20Music/a%23b.mp3"
+        );
     }
 
     #[test]

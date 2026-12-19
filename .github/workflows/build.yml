@@ -86,10 +86,65 @@ jobs:
           path: dist/Resonance-*-x86_64.AppImage
           if-no-files-found: error
 
+  windows:
+    name: Windows
+    needs: check
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-plugins-ugly
+            mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+      - name: Build
+        run: cargo build --release -p resonance
+      - name: Test
+        run: cargo test --workspace
+      - name: Package
+        run: |
+          out=dist/Resonance
+          mkdir -p "$out/bin" "$out/lib" "$out/share"
+          cp target/release/resonance.exe "$out/bin/"
+          # Runtime DLLs (everything resolved from the MSYS2 prefix).
+          ldd target/release/resonance.exe | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$out/bin/"
+          cp -r /ucrt64/lib/gstreamer-1.0 "$out/lib/"
+          cp -r /ucrt64/lib/gdk-pixbuf-2.0 "$out/lib/"
+          cp /ucrt64/libexec/gstreamer-1.0/gst-plugin-scanner.exe "$out/bin/" || true
+          # Plugin DLLs pull in more libraries; copy those too.
+          for f in "$out"/lib/gstreamer-1.0/*.dll "$out"/lib/gdk-pixbuf-2.0/*/loaders/*.dll; do
+            ldd "$f" | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/"
+          done
+          mkdir -p "$out/share/glib-2.0" "$out/share/icons"
+          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
+          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
+          cp -r /ucrt64/share/icons/hicolor "$out/share/icons/" || true
+          cd dist && zip -qr Resonance-windows-x86_64.zip Resonance
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Resonance-Windows
+          path: dist/Resonance-windows-x86_64.zip
+          if-no-files-found: error
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: appimage
+    needs: [appimage, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -97,7 +152,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Resonance-AppImage
+      - uses: actions/download-artifact@v4
+        with:
+          name: Resonance-Windows
       - uses: softprops/action-gh-release@v2
         with:
-          files: Resonance-*-x86_64.AppImage
+          files: |
+            Resonance-*-x86_64.AppImage
+            Resonance-windows-x86_64.zip
           generate_release_notes: true
