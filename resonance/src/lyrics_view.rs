@@ -259,6 +259,11 @@ fn metrics(w: f32, h: f32) -> (f32, f32) {
     (text_w, base)
 }
 
+/// True when a new view size wraps the text exactly as the old one did, so
+/// existing layouts can stay (only the height changed).
+fn same_text_layout(old_w: f32, old_base: f32, w: f32, base: f32) -> bool {
+    (old_w - w).abs() <= 0.5 && (old_base - base).abs() < 0.01
+}
 /// Opacity multiplier for a line spanning `top..bottom` in a view `view_h`
 /// tall. It reaches zero before either edge could cut the line off.
 fn edge_fade(top: f32, bottom: f32, view_h: f32) -> f32 {
@@ -661,10 +666,25 @@ impl LyricsCanvas {
         if w < 40.0 || h < 40.0 || st.lyrics.is_none() {
             return;
         }
+        let (text_w, base) = metrics(w, h);
+        // Only the height changed (for example while the search bar slides
+        // away when switching to this page, which resizes the view on every
+        // frame): the wrapped text is the same, so keep the layouts and only
+        // re-centre the lines. Rebuilding every Pango layout per frame made
+        // the page switch stutter.
+        if st.positioned && !st.needs_layout && !st.lines.is_empty() && same_text_layout(st.w, st.base, w, base) {
+            st.h = h;
+            let est = if st.playing { st.est.max(st.pos) } else { st.pos };
+            st.est = est;
+            st.sync_active(now, est, true);
+            st.force_snap = false;
+            st.dirty = true;
+            return;
+        }
         st.needs_layout = false;
         st.w = w;
         st.h = h;
-        let (text_w, base) = metrics(w, h);
+        st.base = base;
         // Center the text column in the available width, biased left a bit
         // so the right margin stays generous.
         st.text_w = text_w;
@@ -767,6 +787,8 @@ pub(crate) struct State {
     w: f32,
     h: f32,
     text_w: f32,
+    /// Font size the current layouts were built with.
+    base: f32,
     x0: f32,
     content_h: f32,
     needs_layout: bool,
@@ -1336,6 +1358,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn height_only_changes_keep_the_layouts() {
+        let (w, base) = (900.0, metrics(900.0, 600.0).1);
+        // A window of this width gets the same type at any height up to 720.
+        assert!(same_text_layout(w, base, w, metrics(w, 560.0).1));
+        assert!(!same_text_layout(w, base, 700.0, metrics(700.0, 600.0).1));
+    }
     #[test]
     fn type_grows_only_on_big_views() {
         assert_eq!(metrics(700.0, 900.0), (600.0, 40.0));
