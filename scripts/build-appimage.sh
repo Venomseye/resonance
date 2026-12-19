@@ -130,19 +130,9 @@ linuxdeploy-x86_64.AppImage --appdir "$APPDIR" \
 # The GTK plugin's hook forces X11 and a fixed GTK_THEME. GTK 4 runs fine on
 # Wayland, and libadwaita does not support GTK_THEME (it breaks dark mode).
 hook="$APPDIR/apprun-hooks/linuxdeploy-plugin-gtk.sh"
-sed -i \
-  -e '/^export GDK_BACKEND=/d' \
-  -e '/^export GTK_THEME=/d' \
-  -e 's|^export XDG_DATA_DIRS=.*|export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/local/share:/usr/share:${XDG_DATA_DIRS:-}"|' \
-  "$hook"
+sed -i -e '/^export GDK_BACKEND=/d' -e '/^export GTK_THEME=/d' "$hook"
 if grep -qE '^export (GDK_BACKEND|GTK_THEME)=' "$hook"; then
   echo "Failed to patch $hook" >&2
-  exit 1
-fi
-# Prefer bundled app assets so the application icon cannot be shadowed by a
-# stale or low-resolution host copy; keep host data available as a fallback.
-if ! grep -Fq 'export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/local/share:/usr/share:${XDG_DATA_DIRS:-}"' "$hook"; then
-  echo "Failed to set the AppImage data search order" >&2
   exit 1
 fi
 # Only used by shell completion; not needed at runtime.

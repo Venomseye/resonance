@@ -1,25 +1,6 @@
 # Changes in this build
 
-Several source areas changed to improve playback row updates, accent and glow
-handling, lyrics layout, and list presentation.
-
-## resonance/src/accent.rs
-**Change:** Accent updates are now immediate rather than frame-animated. The
-stylesheet is reloaded only when the accent actually changes, avoiding restyling
-the full widget tree on every animation frame.
-
-## resonance/src/app.rs
-**Change:** Visible song rows are tracked directly in a `HashMap` instead of
-using a global adjustment as an update signal. Factory binding and unbinding now
-add and remove row state, and playing-state changes update only bound rows.
-Fixed-width album header cells and a natural-width album label keep row columns
-aligned.
-
-## resonance/src/ui.rs
-**Change:** Equalizer animation callbacks start and stop with widget mapping.
-Now-playing text reserves a stable two-line block, headers use fixed-width
-containers aligned to song columns, and wide windows clamp the now-playing layout
-and use a larger cover. CSS and lyric layout follow the same column geometry.
+Three source files changed. Nothing else in the project was touched.
 
 ## resonance-core/src/lyrics/mod.rs
 **Problem:** In line-synced (plain LRC) songs every line ends exactly where the next starts, and a line stays
@@ -54,15 +35,3 @@ advance in real time.
 - Plain LRC still shows no instrumental-break dots in the middle of a song: each line's end is set to the next
   line's start, so no gap exists to detect.
 - Why the app slows down after minutes on your machine could not be reproduced without a GPU.
-
-## AppImage, CI and icons
-**Change:** `resources.gresource.xml` no longer uses `preprocess="xml-stripblanks"`.
-That option makes `glib-compile-resources` call `xmllint`, which GitHub runners
-do not have when packages are installed with `--no-install-recommends`; the icons
-are tiny, so the build no longer needs the tool at all.
-The Songs and Lyrics icons (tabs, cover placeholder, empty-lyrics page) are now
-bundled as `resonance-songs-symbolic` and `resonance-lyrics-symbolic` instead of
-being looked up in the host icon theme, so the AppImage no longer falls back to
-mismatched full-colour or low-resolution icons.
-**Release note:** a tag cut before the `icons/hicolor/...` resource-layout fix
-ships broken bundled icons; publish a new tag from this tree.

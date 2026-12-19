@@ -28,7 +28,7 @@ impl CoverWidget {
     pub fn new(size: i32) -> Self {
         let image = gtk::Image::builder()
             .pixel_size(size)
-            .icon_name("resonance-songs-symbolic")
+            .icon_name("audio-x-generic-symbolic")
             .build();
         let frame = gtk::Box::builder()
             .overflow(gtk::Overflow::Hidden)
@@ -68,7 +68,7 @@ impl CoverWidget {
                 self.frame.remove_css_class("placeholder");
             }
             None => {
-                self.image.set_icon_name(Some("resonance-songs-symbolic"));
+                self.image.set_icon_name(Some("audio-x-generic-symbolic"));
                 self.image.set_pixel_size((self.frame.width_request() * 2 / 5).max(16));
                 self.frame.add_css_class("placeholder");
             }
@@ -688,7 +688,7 @@ pub fn build(app: &adw::Application) -> Ui {
     np_page.append(&header_space);
     np_page.append(&np_clamp);
     let nothing = adw::StatusPage::builder()
-        .icon_name("resonance-songs-symbolic")
+        .icon_name("audio-x-generic-symbolic")
         .title("Nothing Playing")
         .description("Pick a song to see its lyrics here.")
         .build();
@@ -706,10 +706,10 @@ pub fn build(app: &adw::Application) -> Ui {
     np_overlay.add_overlay(&np_stack);
     np_overlay.set_measure_overlay(&np_stack, true);
 
-    stack.add_titled_with_icon(&songs_stack, Some("songs"), "Songs", "resonance-songs-symbolic");
+    stack.add_titled_with_icon(&songs_stack, Some("songs"), "Songs", "audio-x-generic-symbolic");
     stack.add_titled_with_icon(&albums_nav, Some("albums"), "Albums", "view-grid-symbolic");
     stack.add_titled_with_icon(&queue_stack, Some("queue"), "Queue", "view-list-symbolic");
-    stack.add_titled_with_icon(&np_overlay, Some("lyrics"), "Lyrics", "resonance-lyrics-symbolic");
+    stack.add_titled_with_icon(&np_overlay, Some("lyrics"), "Lyrics", "media-view-subtitles-symbolic");
 
     // ----- player bar -----
     let bar_cover = CoverWidget::new(64);

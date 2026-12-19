@@ -1127,7 +1127,7 @@ impl LyricsView {
     pub fn new() -> Rc<Self> {
         let canvas = LyricsCanvas::new();
         let status = adw::StatusPage::builder()
-            .icon_name("resonance-lyrics-symbolic")
+            .icon_name("media-view-subtitles-symbolic")
             .title("No Lyrics")
             .build();
         status.add_css_class("compact");
