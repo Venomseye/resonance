@@ -6,11 +6,6 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Optional version tag to rebuild and publish (for example v0.1.1)"
-        required: false
-        type: string
 
 concurrency:
   group: build-${{ github.ref }}
@@ -25,8 +20,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Install system dependencies
         run: |
@@ -58,37 +51,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-
-      - name: Set app version from tag
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
-        env:
-          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          version="${TAG_NAME#v}"
-          version="${version#.}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Tag '$TAG_NAME' must be vX.Y.Z or v.X.Y.Z, optionally with SemVer prerelease/build metadata." >&2
-            exit 1
-          fi
-          VERSION="$version" python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          manifest = Path("resonance/Cargo.toml")
-          text = manifest.read_text()
-          updated, count = re.subn(
-              r'(?m)^version = "[^"]+"$',
-              f'version = "{os.environ["VERSION"]}"',
-              text,
-              count=1,
-          )
-          if count != 1:
-              raise SystemExit(f"Could not update package version in {manifest}")
-          manifest.write_text(updated)
-          PY
 
       - name: Install system dependencies
         run: |
@@ -126,7 +88,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: appimage
     runs-on: ubuntu-24.04
     permissions:
@@ -135,26 +97,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Resonance-AppImage
-      - name: Publish AppImage
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          asset="$(find . -maxdepth 2 -type f -name 'Resonance-*-x86_64.AppImage' -print -quit)"
-          if [ -z "$asset" ]; then
-            echo "Downloaded workflow artifact contains no AppImage." >&2
-            exit 1
-          fi
-
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$asset" --clobber
-          else
-            gh release create "$RELEASE_TAG" "$asset" --generate-notes --verify-tag
-          fi
-
-          asset_name="${asset##*/}"
-          if ! gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$asset_name"; then
-            echo "Release $RELEASE_TAG is missing $asset_name after upload." >&2
-            exit 1
-          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Resonance-*-x86_64.AppImage
+          generate_release_notes: true
