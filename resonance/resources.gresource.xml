@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/dev/resonance/Player/icons/hicolor/scalable/apps">
-    <file preprocess="xml-stripblanks" alias="dev.resonance.Player.svg">../data/icons/hicolor/scalable/apps/dev.resonance.Player.svg</file>
+    <file alias="dev.resonance.Player.svg">../data/icons/hicolor/scalable/apps/dev.resonance.Player.svg</file>
   </gresource>
   <gresource prefix="/dev/resonance/Player/icons/hicolor/symbolic/apps">
-    <file preprocess="xml-stripblanks" alias="dev.resonance.Player-symbolic.svg">../data/icons/hicolor/symbolic/apps/dev.resonance.Player-symbolic.svg</file>
+    <file alias="dev.resonance.Player-symbolic.svg">../data/icons/hicolor/symbolic/apps/dev.resonance.Player-symbolic.svg</file>
   </gresource>
   <gresource prefix="/dev/resonance/Player/icons/hicolor/symbolic/actions">
-    <file preprocess="xml-stripblanks" alias="resonance-info-symbolic.svg">../data/icons/hicolor/symbolic/actions/resonance-info-symbolic.svg</file>
+    <file alias="resonance-info-symbolic.svg">../data/icons/hicolor/symbolic/actions/resonance-info-symbolic.svg</file>
+    <file alias="resonance-songs-symbolic.svg">../data/icons/hicolor/symbolic/actions/resonance-songs-symbolic.svg</file>
+    <file alias="resonance-lyrics-symbolic.svg">../data/icons/hicolor/symbolic/actions/resonance-lyrics-symbolic.svg</file>
   </gresource>
 </gresources>

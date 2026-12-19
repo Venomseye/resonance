@@ -54,3 +54,15 @@ advance in real time.
 - Plain LRC still shows no instrumental-break dots in the middle of a song: each line's end is set to the next
   line's start, so no gap exists to detect.
 - Why the app slows down after minutes on your machine could not be reproduced without a GPU.
+
+## AppImage, CI and icons
+**Change:** `resources.gresource.xml` no longer uses `preprocess="xml-stripblanks"`.
+That option makes `glib-compile-resources` call `xmllint`, which GitHub runners
+do not have when packages are installed with `--no-install-recommends`; the icons
+are tiny, so the build no longer needs the tool at all.
+The Songs and Lyrics icons (tabs, cover placeholder, empty-lyrics page) are now
+bundled as `resonance-songs-symbolic` and `resonance-lyrics-symbolic` instead of
+being looked up in the host icon theme, so the AppImage no longer falls back to
+mismatched full-colour or low-resolution icons.
+**Release note:** a tag cut before the `icons/hicolor/...` resource-layout fix
+ships broken bundled icons; publish a new tag from this tree.
