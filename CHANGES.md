@@ -181,3 +181,14 @@ you browse a very large library, then stays flat.
   - `RssAnon` is the number that shows a leak; compare its slope between runs.
 - Judge it by the slope of `RssAnon` over 10 to 15 minutes of normal playback on the lyrics page, with and without `RES_SNAP_ANIM=1`.
 - If the slope is the same, this hypothesis is wrong and the next step is a long `heaptrack` run.
+
+---
+
+# 0.1.302: Play After fixes (NOT compiled or run)
+
+- `resonance-core/src/queue.rs`:
+  - Play After while shuffled could lose its place when shuffle was turned off. It now follows the current track.
+  - With repeat-all, an old Play After mark survived into the next cycle and pushed new additions down the queue.
+  - Reshuffling scattered the sequence but kept its marks, with the same effect.
+  - Three tests added. The logic was checked with a Python model, not with `cargo test`.
+- Version bumped to 0.1.302 so the release is distinguishable from the old one.

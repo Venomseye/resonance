@@ -1541,7 +1541,11 @@ impl App {
     fn on_track_changed(&self, track: Arc<Track>) {
         debug_event(&format!(
             "track changed: {}",
-            track.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            track
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
         ));
         {
             let mut s = self.state.borrow_mut();
@@ -2955,7 +2959,10 @@ fn debug_event(what: &str) {
 fn proc_status_mb(key: &str) -> f64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':').map(str::to_owned)))
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix(':').map(str::to_owned))
+        })
         .and_then(|v| v.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()))
         .map_or(-1.0, |kb| kb / 1024.0)
 }

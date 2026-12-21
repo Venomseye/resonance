@@ -171,6 +171,8 @@ impl Queue {
 
     /// Shuffle everything after the current position.
     fn reshuffle_upcoming(&mut self) {
+        // Shuffling breaks up any Play After sequence, so forget it.
+        self.play_after.clear();
         let split = self.pos.map(|p| p + 1).unwrap_or(0);
         let upcoming = self.order.split_off(split);
         let prev = self.order.last().copied();
@@ -214,6 +216,7 @@ impl Queue {
                     return None;
                 }
                 self.start_new_cycle();
+                self.play_after.clear();
                 0
             }
         };
@@ -271,13 +274,18 @@ impl Queue {
             .order
             .iter()
             .enumerate()
-            .rfind(|(p, idx)| self.play_after.contains(idx) && self.pos.is_none_or(|current| *p >= current))
+            .rfind(|&(p, &idx)| self.play_after.contains(&idx) && self.pos.is_none_or(|current| p >= current))
             .map(|(p, _)| p);
         let order_at = last_play_after
             .map(|p| p + 1)
             .or_else(|| self.pos.map(|p| p + 1))
             .unwrap_or(0);
-        let at = self.order.get(order_at).copied().unwrap_or(self.tracks.len());
+        // Natural-order insertion point: after the entry the new tracks follow,
+        // so turning shuffle off keeps them there.
+        let at = match order_at.checked_sub(1) {
+            Some(prev) => self.order[prev] + 1,
+            None => 0,
+        };
         let count = new.len();
         self.shift_play_after_for_insert(at, count);
         for idx in self.order.iter_mut() {
@@ -571,6 +579,39 @@ mod tests {
 
         assert_eq!(q.current().unwrap().title, current_title);
         assert_eq!(titles(&q), expected);
+    }
+
+    #[test]
+    fn play_after_while_shuffled_survives_unshuffle() {
+        let mut q = q();
+        q.set_tracks(tracks(6), Some(2));
+        q.set_shuffle(true);
+        q.play_after(vec![Arc::new(Track::new("/x", "x", "a", "b"))]);
+        q.set_shuffle(false);
+        assert_eq!(q.current().unwrap().title, "t2");
+        assert_eq!(q.peek_next().unwrap().title, "x");
+    }
+
+    #[test]
+    fn play_after_sequence_ends_with_the_repeat_cycle() {
+        let mut q = q();
+        q.set_tracks(tracks(3), Some(2));
+        q.set_repeat(RepeatMode::All);
+        q.play_after(vec![Arc::new(Track::new("/x", "x", "a", "b"))]);
+        q.advance(true);
+        q.advance(true);
+        q.play_after(vec![Arc::new(Track::new("/y", "y", "a", "b"))]);
+        assert_eq!(titles(&q), vec!["t0", "y", "t1", "t2", "x"]);
+    }
+
+    #[test]
+    fn play_after_sequence_ends_when_reshuffled() {
+        let mut q = q();
+        q.set_tracks(tracks(8), Some(0));
+        q.play_after(vec![Arc::new(Track::new("/x", "x", "a", "b"))]);
+        q.set_shuffle(true);
+        q.play_after(vec![Arc::new(Track::new("/y", "y", "a", "b"))]);
+        assert_eq!(q.get(q.position().unwrap() + 1).unwrap().title, "y");
     }
 
     #[test]
