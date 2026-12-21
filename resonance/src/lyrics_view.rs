@@ -994,13 +994,50 @@ mod imp {
 
 // --- drawing ----------------------------------------------------------------
 
+/// Debug switch: true when the environment variable `name` is set.
+///
+/// Called for every line (and word) of every frame, so the two switches used
+/// while drawing are looked up once instead of scanning the environment each time.
+fn flag(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static NO_BLUR: OnceLock<bool> = OnceLock::new();
+    static NO_MASK: OnceLock<bool> = OnceLock::new();
+    static SNAP_ANIM: OnceLock<bool> = OnceLock::new();
+    let cell = match name {
+        "RES_NO_BLUR" => &NO_BLUR,
+        "RES_NO_MASK" => &NO_MASK,
+        "RES_SNAP_ANIM" => &SNAP_ANIM,
+        _ => return std::env::var_os(name).is_some(),
+    };
+    *cell.get_or_init(|| std::env::var_os(name).is_some())
+}
+
+/// Round `v` to a multiple of `1/steps`.
+fn snap_to(v: f32, steps: f32) -> f32 {
+    (v * steps).round() / steps
+}
+
+/// Experiment, off by default. GTK's renderer caches glyphs and off-screen
+/// copies under the exact scale and blur radius of a node, so animating them
+/// hands it a new key on every frame. `RES_SNAP_ANIM=1` snaps the line scale
+/// to 1/64 and the blur to 1/4 px to test whether that growth stops. It is
+/// visibly steppy on wide lines (1/64 of a 600 px line is about 9 px), so it
+/// must stay opt-in; normally the exact animated value is drawn.
+fn snap_anim(v: f32, steps: f32) -> f32 {
+    if flag("RES_SNAP_ANIM") {
+        snap_to(v, steps)
+    } else {
+        v
+    }
+}
+
 fn white(a: f32) -> gdk::RGBA {
     gdk::RGBA::new(1.0, 1.0, 1.0, a.clamp(0.0, 1.0))
 }
 
 fn draw_line(snap: &gtk::Snapshot, st: &State, lv: &LineView, _i: usize, now: f64, view_h: f32) {
     let hm = lv.hm.get(now);
-    let sc = lv.scale.get(now);
+    let sc = snap_anim(lv.scale.get(now), 64.0);
     let y = lv.y.get(now) + st.user_off;
     let block_h = (lv.h + 2.0 * PAD_V) * sc * hm;
     let focus = lv.focus.get(now);
@@ -1025,7 +1062,11 @@ fn draw_line(snap: &gtk::Snapshot, st: &State, lv: &LineView, _i: usize, now: f6
         snap.pop();
     }
 
-    let blur = lv.blur.get(now) * (1.0 - lv.hover);
+    let blur = if flag("RES_NO_BLUR") {
+        0.0
+    } else {
+        snap_anim(lv.blur.get(now) * (1.0 - lv.hover), 4.0)
+    };
     snap.save();
     let ox = if lv.end_aligned { st.x0 + st.text_w } else { st.x0 };
     snap.translate(&graphene::Point::new(ox, y + PAD_V * sc));
@@ -1084,7 +1125,7 @@ fn draw_flow(snap: &gtk::Snapshot, flow: &Flow, y0: f32, pos: f64, focus: f32, m
                 }
                 if p <= 0.0 {
                     snap.append_layout(&b.layout, &white(unsung * mult));
-                } else if p >= 1.0 {
+                } else if p >= 1.0 || flag("RES_NO_MASK") {
                     snap.append_layout(&b.layout, &white(mult));
                 } else {
                     snap.append_layout(&b.layout, &white(unsung * mult));
@@ -1233,6 +1274,33 @@ impl LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapping_bounds_the_number_of_distinct_draw_values() {
+        let mut scales = std::collections::BTreeSet::new();
+        let mut blurs = std::collections::BTreeSet::new();
+        for i in 0..=10_000 {
+            let f = i as f32 / 10_000.0;
+            scales.insert((snap_to(0.8 + 0.2 * f, 64.0) * 64.0).round() as i32);
+            blurs.insert((snap_to(4.0 * f, 4.0) * 4.0).round() as i32);
+        }
+        assert!(scales.len() <= 14, "scale levels: {}", scales.len());
+        assert!(blurs.len() <= 17, "blur levels: {}", blurs.len());
+        // Resting values are exact, so settled lines are drawn as before.
+        assert_eq!(snap_to(1.0, 64.0), 1.0);
+        assert_eq!(snap_to(0.0, 4.0), 0.0);
+        // Never more than half a step away from the animated value.
+        assert!((snap_to(0.9137, 64.0) - 0.9137).abs() <= 0.5 / 64.0 + 1e-6);
+    }
+
+    #[test]
+    fn lines_are_drawn_with_exact_animated_values_by_default() {
+        // Snapping made wide lines visibly step; it must stay opt-in.
+        if std::env::var_os("RES_SNAP_ANIM").is_none() {
+            assert_eq!(snap_anim(0.9137, 64.0), 0.9137);
+            assert_eq!(snap_anim(2.3719, 4.0), 2.3719);
+        }
+    }
 
     #[test]
     fn tween_eases_and_respects_delay() {

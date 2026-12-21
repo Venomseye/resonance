@@ -18,6 +18,13 @@ use gtk::{gdk, gio, glib};
 use app::{APP_ID, App};
 
 fn main() -> glib::ExitCode {
+    // GTK 4.16+ draws with Vulkan by default on Wayland. The OpenGL (ngl) renderer is what this
+    // app is built and tuned for, and it kept memory and frame times steadier over long sessions.
+    // A GSK_RENDERER set by the user is respected.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: first statement of main, before any thread is started.
+        unsafe { std::env::set_var("GSK_RENDERER", "ngl") };
+    }
     let gapp = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)

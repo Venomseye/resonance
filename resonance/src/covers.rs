@@ -18,6 +18,11 @@ use resonance_core::palette::{self, Palette};
 const CACHE_BUDGET_BYTES: usize = 160 * 1024 * 1024;
 /// Side of the tiny, saturated texture used for the lyrics background glow.
 const GLOW_SIDE: i32 = 96;
+/// Debug counters (`RES_COVER_DEBUG=1`): list rows GTK currently has set up.
+pub static SONG_ROWS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub static ALBUM_ROWS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub static SONG_BOUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub static ALBUM_BOUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Decoded, downscaled cover plus what the UI derives from its colors.
 #[derive(Clone)]
@@ -53,6 +58,9 @@ pub struct Covers {
     bytes: Cell<usize>,
     clock: Cell<u64>,
     waiting: RefCell<HashMap<Key, Vec<Waiter>>>,
+    /// Debug aid (`RES_COVER_DEBUG=1`): every texture ever made, weakly, so
+    /// the number still alive can be compared with what the cache holds.
+    live: RefCell<Vec<glib::WeakRef<gdk::Texture>>>,
 }
 
 impl Covers {
@@ -92,7 +100,10 @@ impl Covers {
                 } else {
                     gdk::MemoryFormat::R8g8b8
                 };
-                let texture = gdk::MemoryTexture::new(d.width, d.height, format, &d.bytes, d.stride);
+                let texture: gdk::Texture = gdk::MemoryTexture::new(d.width, d.height, format, &d.bytes, d.stride).upcast();
+                if debug_on() {
+                    this.live.borrow_mut().push(texture.downgrade());
+                }
                 let glow = d.glow.map(|px| {
                     let bytes = glib::Bytes::from_owned(px);
                     gdk::MemoryTexture::new(
@@ -105,14 +116,20 @@ impl Covers {
                     .upcast::<gdk::Texture>()
                 });
                 Cover {
-                    texture: texture.upcast(),
+                    texture,
                     palette: d.palette,
                     glow,
                 }
             });
-            let cost = cover
-                .as_ref()
-                .map_or(64, |_| (size as usize * size as usize * 4).max(64));
+            // What the picture occupies: its pixels in RAM plus a second copy
+            // once GTK has uploaded it to the GPU (on an integrated GPU that
+            // is system RAM too). The old estimate (size * size * 4) counted
+            // only one copy.
+            let cost = cover.as_ref().map_or(64, |c| {
+                let px = c.texture.width() as usize * c.texture.height() as usize * 4;
+                let glow = if c.glow.is_some() { GLOW_SIDE as usize * GLOW_SIDE as usize * 3 } else { 0 };
+                ((px + glow) * 2).max(64)
+            });
             this.insert(key.clone(), cover.clone(), cost);
             let waiters = this.waiting.borrow_mut().remove(&key).unwrap_or_default();
             for w in waiters {
@@ -142,12 +159,35 @@ impl Covers {
                 self.bytes.set(self.bytes.get().saturating_sub(c));
             }
         }
+        if debug_on() {
+            let alive = {
+                let mut live = self.live.borrow_mut();
+                live.retain(|w| w.upgrade().is_some());
+                live.len()
+            };
+            eprintln!(
+                "covers: cache entries={} cost={:.1} MB | textures alive={} | rows (bound/created) songs={}/{} albums={}/{}",
+                cache.len(),
+                self.bytes.get() as f64 / 1_048_576.0,
+                alive,
+                SONG_BOUND.load(std::sync::atomic::Ordering::Relaxed),
+                SONG_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+                ALBUM_BOUND.load(std::sync::atomic::Ordering::Relaxed),
+                ALBUM_ROWS.load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
     }
 
     pub fn clear(&self) {
         self.cache.borrow_mut().clear();
         self.bytes.set(0);
     }
+}
+
+/// `RES_COVER_DEBUG` is read once: the cover code checks it for every decode.
+fn debug_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RES_COVER_DEBUG").is_some())
 }
 
 fn decode(path: &Path, size: i32) -> Option<Decoded> {

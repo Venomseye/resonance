@@ -6,6 +6,7 @@
 //! everything already played in place and only shuffles what is upcoming;
 //! turning it off resumes natural order from the current track.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,7 @@ pub struct Queue {
     mode: ShuffleMode,
     repeat: RepeatMode,
     rng: fastrand::Rng,
+    play_after: HashSet<usize>,
 }
 
 impl Default for Queue {
@@ -66,6 +68,7 @@ impl Queue {
             mode: ShuffleMode::default(),
             repeat: RepeatMode::Off,
             rng,
+            play_after: HashSet::new(),
         }
     }
 
@@ -115,6 +118,7 @@ impl Queue {
     pub fn set_tracks(&mut self, tracks: Vec<Arc<Track>>, start: Option<usize>) {
         self.tracks = tracks;
         self.order = (0..self.tracks.len()).collect();
+        self.play_after.clear();
         let start = start.filter(|&s| s < self.tracks.len());
         if self.shuffle {
             match start {
@@ -214,6 +218,7 @@ impl Queue {
             }
         };
         self.pos = Some(next);
+        self.prune_play_after();
         self.current().cloned()
     }
 
@@ -241,6 +246,7 @@ impl Queue {
             0
         };
         self.pos = Some(prev);
+        self.prune_play_after();
         self.current().cloned()
     }
 
@@ -250,7 +256,58 @@ impl Queue {
             return None;
         }
         self.pos = Some(order_pos);
+        self.prune_play_after();
         self.current().cloned()
+    }
+
+    /// Insert tracks after the current track and any earlier Play After
+    /// additions, without changing the order of the rest of the queue.
+    pub fn play_after(&mut self, new: Vec<Arc<Track>>) {
+        if new.is_empty() {
+            return;
+        }
+        self.prune_play_after();
+        let last_play_after = self
+            .order
+            .iter()
+            .enumerate()
+            .rfind(|(p, idx)| self.play_after.contains(idx) && self.pos.is_none_or(|current| *p >= current))
+            .map(|(p, _)| p);
+        let order_at = last_play_after
+            .map(|p| p + 1)
+            .or_else(|| self.pos.map(|p| p + 1))
+            .unwrap_or(0);
+        let at = self.order.get(order_at).copied().unwrap_or(self.tracks.len());
+        let count = new.len();
+        self.shift_play_after_for_insert(at, count);
+        for idx in self.order.iter_mut() {
+            if *idx >= at {
+                *idx += count;
+            }
+        }
+        self.tracks.splice(at..at, new);
+        self.order.splice(order_at..order_at, at..at + count);
+        self.play_after.extend(at..at + count);
+        if self.pos.is_none() {
+            self.pos = Some(0);
+        }
+    }
+
+    fn prune_play_after(&mut self) {
+        let Some(pos) = self.pos else {
+            return;
+        };
+        for idx in self.order.iter().take(pos) {
+            self.play_after.remove(idx);
+        }
+    }
+
+    fn shift_play_after_for_insert(&mut self, at: usize, count: usize) {
+        self.play_after = self
+            .play_after
+            .iter()
+            .map(|&idx| if idx >= at { idx + count } else { idx })
+            .collect();
     }
 
     /// Insert tracks to play right after the current one.
@@ -261,6 +318,7 @@ impl Queue {
         // Natural-order insertion point: after the current track.
         let at = self.pos.map(|p| self.order[p] + 1).unwrap_or(self.tracks.len());
         let count = new.len();
+        self.shift_play_after_for_insert(at, count);
         for idx in self.order.iter_mut() {
             if *idx >= at {
                 *idx += count;
@@ -293,6 +351,12 @@ impl Queue {
         }
         let idx = self.order.remove(order_pos);
         self.tracks.remove(idx);
+        self.play_after.remove(&idx);
+        self.play_after = self
+            .play_after
+            .iter()
+            .map(|&i| if i > idx { i - 1 } else { i })
+            .collect();
         for i in self.order.iter_mut() {
             if *i > idx {
                 *i -= 1;
@@ -318,6 +382,21 @@ impl Queue {
         if !self.shuffle {
             let t = self.tracks.remove(from);
             self.tracks.insert(to, t);
+            self.play_after = self
+                .play_after
+                .iter()
+                .map(|&idx| {
+                    if idx == from {
+                        to
+                    } else if from < to && idx > from && idx <= to {
+                        idx - 1
+                    } else if from > to && idx >= to && idx < from {
+                        idx + 1
+                    } else {
+                        idx
+                    }
+                })
+                .collect();
         } else {
             let v = self.order.remove(from);
             self.order.insert(to, v);
@@ -339,6 +418,7 @@ impl Queue {
         self.tracks.clear();
         self.order.clear();
         self.pos = None;
+        self.play_after.clear();
     }
 }
 
@@ -454,6 +534,43 @@ mod tests {
         q.append(vec![Arc::new(Track::new("/y", "y", "a", "b"))]);
         assert_eq!(titles(&q), vec!["t0", "x", "t1", "t2", "y"]);
         assert_eq!(q.advance(true).unwrap().title, "x");
+    }
+
+    #[test]
+    fn play_after_additions_stay_sequential_before_the_existing_queue() {
+        let mut q = q();
+        q.set_tracks(tracks(4), Some(0));
+        q.play_after(vec![Arc::new(Track::new("/x", "x", "a", "b"))]);
+        q.play_after(vec![
+            Arc::new(Track::new("/y", "y", "a", "b")),
+            Arc::new(Track::new("/z", "z", "a", "b")),
+        ]);
+        assert_eq!(titles(&q), vec!["t0", "x", "y", "z", "t1", "t2", "t3"]);
+        assert_eq!(q.advance(true).unwrap().title, "x");
+        assert_eq!(q.advance(true).unwrap().title, "y");
+        assert_eq!(q.advance(true).unwrap().title, "z");
+        assert_eq!(q.advance(true).unwrap().title, "t1");
+    }
+
+    #[test]
+    fn play_after_preserves_the_existing_shuffled_order() {
+        let mut q = q();
+        q.set_tracks(tracks(8), Some(2));
+        q.set_shuffle(true);
+        let current = q.position().unwrap();
+        let before = titles(&q);
+        let current_title = before[current].clone();
+        let mut expected = before[..=current].to_vec();
+        expected.extend(["x".to_string(), "y".to_string()]);
+        expected.extend_from_slice(&before[current + 1..]);
+
+        q.play_after(vec![
+            Arc::new(Track::new("/x", "x", "a", "b")),
+            Arc::new(Track::new("/y", "y", "a", "b")),
+        ]);
+
+        assert_eq!(q.current().unwrap().title, current_title);
+        assert_eq!(titles(&q), expected);
     }
 
     #[test]

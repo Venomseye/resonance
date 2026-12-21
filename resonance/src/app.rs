@@ -33,6 +33,11 @@ const VOLUME_STEP: f64 = 0.05;
 const LYRICS_OFFSET_STEP: i64 = 250;
 /// "Previous" restarts the current track when past this point.
 const RESTART_THRESHOLD_MS: u64 = 3_000;
+/// A song change this soon after the previous one counts as skipping.
+const SKIP_WINDOW_US: i64 = 600_000;
+/// While skipping, a song's heavy work (cover decoding, file info, lyrics search, artwork export)
+/// starts only after it has stayed current this long, so skipped songs never pay for it.
+const SKIP_SETTLE_MS: u64 = 250;
 
 pub struct Paths {
     pub settings: PathBuf,
@@ -138,6 +143,8 @@ pub struct Inner {
     save_pending: Cell<bool>,
     seek_timer: RefCell<Option<glib::SourceId>>,
     track_serial: Cell<u64>,
+    last_track_change_us: Cell<i64>,
+    skipping: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -151,6 +158,11 @@ impl std::ops::Deref for App {
 }
 
 type WeakApp = Weak<Inner>;
+
+/// Is a song change at `now_us` part of skipping, i.e. soon after the previous one at `last_us`?
+fn is_skipping(last_us: i64, now_us: i64) -> bool {
+    now_us - last_us < SKIP_WINDOW_US
+}
 
 fn up(w: &WeakApp) -> Option<App> {
     w.upgrade().map(App)
@@ -220,6 +232,8 @@ impl App {
                 save_pending: Cell::new(false),
                 seek_timer: RefCell::default(),
                 track_serial: Cell::new(0),
+                last_track_change_us: Cell::new(0),
+                skipping: Cell::new(false),
             }
         });
         let app = App(inner);
@@ -248,6 +262,38 @@ impl App {
             }
             None => glib::ControlFlow::Break,
         });
+        if std::env::var_os("RES_COVER_DEBUG").is_some() {
+            // Debug aid: how tall GTK made the list views. A virtualized list
+            // is about as tall as the window; a list that is allocated its
+            // whole content height creates (and binds) a row for every item.
+            let w = app.weak();
+            let t0 = std::time::Instant::now();
+            glib::timeout_add_seconds_local(3, move || match up(&w) {
+                Some(app) => {
+                    // Anonymous memory is what keeps growing in a leak; file-backed
+                    // memory (libraries, mapped files) is not.
+                    eprintln!(
+                        "mem: t={}s RssAnon={:.0} MB RssFile={:.0} MB",
+                        t0.elapsed().as_secs(),
+                        proc_status_mb("RssAnon"),
+                        proc_status_mb("RssFile"),
+                    );
+                    eprintln!(
+                        "covers: heights window={} stack={} albums_grid={} (parent {}) songs_view={} (parent {}) mapped albums={} songs={}",
+                        app.ui.window.height(),
+                        app.ui.stack.height(),
+                        app.ui.albums_grid.height(),
+                        app.ui.albums_grid.parent().map_or(-1, |p| p.height()),
+                        app.ui.songs_view.height(),
+                        app.ui.songs_view.parent().map_or(-1, |p| p.height()),
+                        app.ui.albums_grid.is_mapped(),
+                        app.ui.songs_view.is_mapped(),
+                    );
+                    glib::ControlFlow::Continue
+                }
+                None => glib::ControlFlow::Break,
+            });
+        }
         let w = app.weak();
         app.ui.window.connect_close_request(move |win| {
             if let Some(app) = up(&w) {
@@ -517,6 +563,7 @@ impl App {
             let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
+            crate::covers::SONG_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let row = build_song_row();
             if let Some(app) = up(&w) {
                 app.attach_track_menu(&row, item);
@@ -535,6 +582,7 @@ impl App {
                 return;
             };
             let Some(sw) = song_widgets(&row) else { return };
+            crate::covers::SONG_BOUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let track = {
                 let Some(s) = boxed::<SongItem>(&data) else { return };
                 s.track.clone()
@@ -560,9 +608,19 @@ impl App {
             let (Some(app), Some(item)) = (up(&w), obj.downcast_ref::<gtk::ListItem>()) else {
                 return;
             };
+            crate::covers::SONG_BOUND.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(row) = item.child().and_downcast::<gtk::Box>() {
                 app.song_rows.borrow_mut().remove(&row);
+                // Let go of the picture: GTK keeps unbound rows around, and a
+                // row that still shows its last cover keeps that texture
+                // alive long after the cache evicted it.
+                if let Some(sw) = song_widgets(&row) {
+                    sw.cover.set(None);
+                }
             }
+        });
+        factory.connect_teardown(|_, _| {
+            crate::covers::SONG_ROWS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
         self.ui.songs_view.set_factory(Some(&factory));
 
@@ -683,6 +741,7 @@ impl App {
             let menu = gio::Menu::new();
             menu.append(Some("Play"), Some("win.ctx-play"));
             menu.append(Some("Play Next"), Some("win.ctx-play-next"));
+            menu.append(Some("Play After"), Some("win.ctx-play-after"));
             menu.append(Some("Add to Queue"), Some("win.ctx-queue"));
             menu.append(Some("Go to Album"), Some("win.ctx-album"));
             let pop = gtk::PopoverMenu::from_model(Some(&menu));
@@ -719,6 +778,7 @@ impl App {
             let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
+            crate::covers::ALBUM_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let cover = CoverWidget::new(ALBUM_COVER);
             cover.frame.add_css_class("album-cover");
             let play = gtk::Button::builder()
@@ -779,6 +839,7 @@ impl App {
                 return;
             };
             let Some(a) = boxed::<AlbumItem>(&data) else { return };
+            crate::covers::ALBUM_BOUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let overlay = card.first_child().and_downcast::<gtk::Overlay>();
             let title = overlay
                 .as_ref()
@@ -810,6 +871,31 @@ impl App {
                     cover.set(c.as_ref().map(|c| &c.texture));
                 }
             });
+        });
+        factory.connect_unbind(|_, obj| {
+            crate::covers::ALBUM_BOUND.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            // Let go of the picture (see the songs list): an unbound cell must
+            // not keep the last album's cover alive.
+            let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let parts = item
+                .child()
+                .and_downcast::<gtk::Box>()
+                .and_then(|card| card.first_child())
+                .and_downcast::<gtk::Overlay>()
+                .and_then(|o| o.child())
+                .and_downcast::<gtk::Box>()
+                .and_then(|frame| {
+                    let image = frame.first_child().and_downcast::<gtk::Image>()?;
+                    Some((frame, image))
+                });
+            if let Some((frame, image)) = parts {
+                CoverWidget { frame, image }.set(None);
+            }
+        });
+        factory.connect_teardown(|_, _| {
+            crate::covers::ALBUM_ROWS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
         self.ui.albums_grid.set_factory(Some(&factory));
 
@@ -895,6 +981,7 @@ impl App {
             .tooltip_text("Shuffle Album")
             .build();
         let next = gtk::Button::builder().label("Play Next").build();
+        let after = gtk::Button::builder().label("Play After").build();
         let queue = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text("Add to Queue")
@@ -903,10 +990,12 @@ impl App {
             b.add_css_class("circular");
         }
         next.add_css_class("pill");
+        after.add_css_class("pill");
         let buttons = gtk::Box::builder().spacing(8).margin_top(8).build();
         buttons.append(&play);
         buttons.append(&shuffle);
         buttons.append(&next);
+        buttons.append(&after);
         buttons.append(&queue);
 
         let info = gtk::Box::builder()
@@ -1028,6 +1117,13 @@ impl App {
             }
         });
         let w = self.weak();
+        let tr = tracks.clone();
+        after.connect_clicked(move |_| {
+            if let Some(app) = up(&w) {
+                app.queue_play_after(tr.clone());
+            }
+        });
+        let w = self.weak();
         queue.connect_clicked(move |_| {
             if let Some(app) = up(&w) {
                 app.queue_append(tracks.clone());
@@ -1085,6 +1181,18 @@ impl App {
             let still_bound: Rc<dyn Fn() -> bool> =
                 Rc::new(move || item_weak.upgrade().and_then(|i| i.item()).as_ref() == Some(&bound));
             app.fill_queue_row(&row, &track, false, still_bound);
+        });
+        // Same as the songs and albums lists: an unbound row must not keep
+        // showing (and so holding) the last cover after the cache evicted it.
+        factory.connect_unbind(|_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            if let Some(row) = item.child().and_downcast::<gtk::Box>()
+                && let Some(qw) = queue_widgets(&row)
+            {
+                qw.cover.set(None);
+            }
         });
         self.ui.queue_list.set_factory(Some(&factory));
 
@@ -1335,6 +1443,21 @@ impl App {
         self.toast(&format!("{n} {} will play next", if n == 1 { "song" } else { "songs" }));
     }
 
+    pub fn queue_play_after(&self, tracks: Vec<Arc<Track>>) {
+        let n = tracks.len();
+        let was_empty = {
+            let mut s = self.state.borrow_mut();
+            let empty = s.queue.is_empty();
+            s.queue.play_after(tracks);
+            empty
+        };
+        self.after_queue_edit(was_empty);
+        self.toast(&format!(
+            "{n} {} added after the current Play After sequence",
+            if n == 1 { "song" } else { "songs" }
+        ));
+    }
+
     pub fn queue_append(&self, tracks: Vec<Arc<Track>>) {
         let n = tracks.len();
         let was_empty = {
@@ -1416,6 +1539,10 @@ impl App {
 
     /// Update everything that depends on the current track.
     fn on_track_changed(&self, track: Arc<Track>) {
+        debug_event(&format!(
+            "track changed: {}",
+            track.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        ));
         {
             let mut s = self.state.borrow_mut();
             s.duration_ms = track.duration_ms;
@@ -1423,6 +1550,9 @@ impl App {
             s.seek_pending = None;
             s.last_label_sec = None;
         }
+        let now_us = glib::monotonic_time();
+        self.skipping
+            .set(is_skipping(self.last_track_change_us.replace(now_us), now_us));
         self.track_serial.set(self.track_serial.get() + 1);
         self.now_path.replace(Some(track.path.clone()));
         self.notify_playing();
@@ -1434,7 +1564,8 @@ impl App {
             "track_changed",
             json!({ "track": TrackInfo::from(&*track) }),
         );
-        self.mpris_metadata(&track);
+        let t = track.clone();
+        self.when_settled(move |app| app.mpris_metadata(&t));
         self.queue_follow();
         self.update_transport();
     }
@@ -1549,6 +1680,9 @@ impl App {
                 s.position_ms = ms;
                 s.last_label_sec = None;
             }
+            self.ui.seek.set_value(ms as f64);
+            self.ui.elapsed.set_text(&format_time(ms));
+            self.ui.lyrics.update(ms);
             self.mpris(move |p| async move {
                 p.set_position(mpris_server::Time::from_millis(ms as i64));
                 let _ = p.seeked(mpris_server::Time::from_millis(ms as i64)).await;
@@ -1687,6 +1821,13 @@ impl App {
                     changed
                 };
                 if changed {
+                    if st == PlayState::Paused {
+                        let (pending, dur) = {
+                            let s = self.state.borrow();
+                            (s.seek_pending, s.duration_ms)
+                        };
+                        self.refresh_position(pending, dur);
+                    }
                     self.update_transport();
                     self.broadcast_state();
                 }
@@ -1706,12 +1847,14 @@ impl App {
                 }
             }
             PlayerEvent::GaplessAdvanced => {
+                debug_event("gapless advance");
                 let t = self.state.borrow_mut().queue.advance(true);
                 if let Some(t) = t {
                     self.on_track_changed(t);
                 }
             }
             PlayerEvent::Eos => {
+                debug_event("end of stream");
                 let t = self.state.borrow_mut().queue.advance(true);
                 match t {
                     Some(t) => self.start_track(t),
@@ -1778,9 +1921,13 @@ impl App {
             let s = self.state.borrow();
             (s.play_state, s.seek_pending, s.duration_ms)
         };
-        if st == PlayState::Stopped && pending.is_none() {
+        if st != PlayState::Playing && pending.is_none() {
             return;
         }
+        self.refresh_position(pending, dur);
+    }
+
+    fn refresh_position(&self, pending: Option<u64>, dur: u64) {
         let pos = pending.or_else(|| self.player.position_ms()).unwrap_or(0);
         let dur = if dur == 0 {
             self.player.duration_ms().unwrap_or(0)
@@ -1854,6 +2001,23 @@ impl App {
         }
     }
 
+    /// Run `work` now, or - while songs are being skipped quickly - once the current song has
+    /// stayed current for a moment. Skipped songs are never worked on.
+    fn when_settled(&self, work: impl FnOnce(&App) + 'static) {
+        if !self.skipping.get() {
+            work(self);
+            return;
+        }
+        let (serial, w) = (self.track_serial.get(), self.weak());
+        glib::timeout_add_local_once(Duration::from_millis(SKIP_SETTLE_MS), move || {
+            if let Some(app) = up(&w)
+                && app.track_serial.get() == serial
+            {
+                work(&app);
+            }
+        });
+    }
+
     fn update_now_playing_info(&self) {
         let track = self.current_track();
         let Some(t) = track else {
@@ -1881,6 +2045,13 @@ impl App {
         self.ui.duration.set_text(&format_time(t.duration_ms));
         self.ui.seek.adjustment().set_upper(t.duration_ms.max(1) as f64);
         self.ui.info_button.set_sensitive(true);
+        *self.audio_info.borrow_mut() = None;
+        self.ui.format_badge.set_visible(false);
+        self.when_settled(move |app| app.load_cover_and_info(&t));
+    }
+
+    /// Decode the cover (for the bar, the page and the glow) and read the file's details.
+    fn load_cover_and_info(&self, t: &Arc<Track>) {
         let key = t.album_key();
         let serial = self.track_serial.get();
         let w = self.weak();
@@ -1906,7 +2077,7 @@ impl App {
                 }
             }
         });
-        self.load_audio_info(&t);
+        self.load_audio_info(t);
     }
 
     /// Read the file's technical info off the main thread and show the badge.
@@ -1958,6 +2129,11 @@ impl App {
         self.ui.lyrics.show_loading();
         self.ui.np_source.set_text("");
         self.update_offset_label();
+        self.when_settled(move |app| app.search_lyrics(track, token));
+    }
+
+    /// Look for the song's lyrics (next to the file, in its tags, or through a plugin).
+    fn search_lyrics(&self, track: Arc<Track>, token: u64) {
         let w = self.weak();
         let host = self.host.clone();
         glib::spawn_future_local(async move {
@@ -1997,6 +2173,7 @@ impl App {
 
     /// Show the current lyrics with the per-track offset applied.
     fn apply_lyrics(&self) {
+        debug_event("lyrics applied");
         let (lyrics, source) = {
             let s = self.state.borrow();
             let Some(base) = s.lyrics_base.clone() else { return };
@@ -2329,6 +2506,10 @@ impl App {
         self.add_action("ctx-play-next", &[], |a| {
             let t = a.ctx_tracks.borrow().clone();
             a.queue_play_next(t);
+        });
+        self.add_action("ctx-play-after", &[], |a| {
+            let t = a.ctx_tracks.borrow().clone();
+            a.queue_play_after(t);
         });
         self.add_action("ctx-queue", &[], |a| {
             let t = a.ctx_tracks.borrow().clone();
@@ -2761,6 +2942,24 @@ struct QueueWidgets {
     time: gtk::Label,
 }
 
+/// Debug aid: with `RES_COVER_DEBUG=1`, print what just happened. It lands in
+/// the same stream as the `mem:` samples, so growth can be matched to events.
+fn debug_event(what: &str) {
+    if std::env::var_os("RES_COVER_DEBUG").is_some() {
+        eprintln!("event: {what} RssAnon={:.0} MB", proc_status_mb("RssAnon"));
+    }
+}
+
+/// Debug aid: one `kB` field of /proc/self/status (for example "RssAnon") in MB,
+/// or -1 when it cannot be read.
+fn proc_status_mb(key: &str) -> f64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':').map(str::to_owned)))
+        .and_then(|v| v.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()))
+        .map_or(-1.0, |kb| kb / 1024.0)
+}
+
 fn queue_widgets(row: &gtk::Box) -> Option<QueueWidgets> {
     let (cover, eq) = overlay_parts(row)?;
     let (title, artist) = text_parts(row)?;
@@ -2792,4 +2991,24 @@ fn find_local_lyrics(path: &Path) -> Option<(Lyrics, String)> {
     lyrics::parse(&text, None)
         .ok()
         .map(|l| (l, "embedded in file".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_quick_successive_changes_count_as_skipping() {
+        let t = 10_000_000_i64;
+        assert!(!is_skipping(0, t), "the first song is never a skip");
+        assert!(
+            !is_skipping(t - SKIP_WINDOW_US, t),
+            "a song that played for the whole window is not skipped"
+        );
+        assert!(is_skipping(t - SKIP_WINDOW_US + 1, t));
+        assert!(
+            is_skipping(t - 120_000, t),
+            "a change 120 ms after the last one is a skip"
+        );
+    }
 }

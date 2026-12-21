@@ -131,7 +131,7 @@ mod imp {
                     // The lights drift a few pixels per second behind blurred
                     // lyrics: redrawing the whole window on every frame of a
                     // fast display buys nothing, so draw about 30 times a second.
-                    if now - st.last_draw_us < DRAW_EVERY_US {
+                    if now - st.last_draw_us < draw_every_us() {
                         return glib::ControlFlow::Continue;
                     }
                     st.last_draw_us = now;
@@ -156,6 +156,9 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if flag("RES_NO_GLOW") {
+                return;
+            }
             let (w, h) = (self.obj().width() as f32, self.obj().height() as f32);
             if w <= 0.0 || h <= 0.0 {
                 return;
@@ -180,6 +183,41 @@ mod imp {
                 ],
             );
         }
+    }
+}
+
+/// Microseconds between glow redraws. `RES_GLOW_FPS=10` (1-60) overrides the
+/// default so the redraw rate can be tested without rebuilding.
+fn draw_every_us() -> i64 {
+    static EVERY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("RES_GLOW_FPS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|f| f.is_finite())
+            .map(|f| (1_000_000.0 / f.clamp(1.0, 60.0)) as i64)
+            .unwrap_or(DRAW_EVERY_US)
+    })
+}
+
+/// Debug switch: true when the environment variable `name` is set.
+fn flag(name: &str) -> bool {
+    static NO_GLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if name == "RES_NO_GLOW" {
+        return *NO_GLOW.get_or_init(|| std::env::var_os(name).is_some());
+    }
+    std::env::var_os(name).is_some()
+}
+
+fn safe_glow_angle(angle: f32) -> f32 {
+    if !angle.is_finite() {
+        return 0.0;
+    }
+    let angle = angle.rem_euclid(360.0);
+    if angle < 0.001 || (360.0 - angle) < 0.001 {
+        0.0
+    } else {
+        angle
     }
 }
 
@@ -208,14 +246,16 @@ fn draw_layer(snap: &gtk::Snapshot, layer: &Layer, w: f32, h: f32, t: f32, alpha
                 w / 2.0 + w * 0.10 * (t * speed * 2.0 + phase).sin(),
                 h / 2.0 + h * 0.08 * (t * speed * 1.6 + phase).cos(),
             ));
-            snap.rotate(spin * (t * speed + phase).sin() + i as f32 * 35.0);
+            let mut angle = spin * (t * speed + phase).sin() + i as f32 * 35.0;
+            angle = safe_glow_angle(angle);
+            snap.rotate(angle);
             snap.push_opacity(opacity);
             let side = m * size;
-            snap.append_scaled_texture(
-                tex,
-                gsk::ScalingFilter::Linear,
-                &graphene::Rect::new(-side / 2.0, -side / 2.0, side, side),
-            );
+            // A plain texture node is already filtered linearly. A scaled
+            // texture node makes the renderer build an off-screen copy at
+            // the full (window-sized) size on every frame once it is rotated,
+            // which kept growing the application's memory.
+            snap.append_texture(tex, &graphene::Rect::new(-side / 2.0, -side / 2.0, side, side));
             snap.pop();
             snap.restore();
         }
@@ -240,4 +280,19 @@ fn draw_layer(snap: &gtk::Snapshot, layer: &Layer, w: f32, h: f32, t: f32, alpha
         );
     }
     snap.pop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_glow_angle;
+
+    #[test]
+    fn glow_angles_are_normalized_and_avoid_the_360_degree_edge() {
+        assert_eq!(safe_glow_angle(360.0), 0.0);
+        assert_eq!(safe_glow_angle(-360.0), 0.0);
+        assert_eq!(safe_glow_angle(-0.0001), 0.0);
+        assert_eq!(safe_glow_angle(359.9999), 0.0);
+        assert_eq!(safe_glow_angle(f32::NAN), 0.0);
+        assert_eq!(safe_glow_angle(45.0), 45.0);
+    }
 }

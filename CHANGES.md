@@ -35,3 +35,149 @@ advance in real time.
 - Plain LRC still shows no instrumental-break dots in the middle of a song: each line's end is set to the next
   line's start, so no gap exists to detect.
 - Why the app slows down after minutes on your machine could not be reproduced without a GPU.
+
+---
+
+# Second round: memory growth
+
+Found by running the real app headless with real playback and cycling through songs on the Lyrics page:
+memory climbed by about 15 MB at every song change (245 -> 408 MB in 10 songs), while the Songs page stayed flat.
+Switching parts off one at a time showed the cover glow to be the main cause (the lyrics' glyph cache adds a bounded amount). The accent colour and the plugin code were not involved in
+this growth. (The pending-request fix in `plugins.rs` that you made is a separate, real leak and is kept as is.)
+
+## resonance/src/glow.rs
+**Problem:** The glow's cover image was drawn as a *scaled* texture node while rotated. In that case GTK builds
+an off-screen copy of the oversized image (window size x 1.9) on every redraw, and that memory kept growing.
+**Change:** It is drawn as a plain texture node, which is filtered linearly the same way and needs no off-screen
+copy. The picture looks the same.
+
+## resonance/src/lyrics_view.rs
+No change in this round. A first attempt drew the text in 1% size steps to save more memory, but the size
+changes then update in steps while everything else moves smoothly, which can make the line animation feel
+slower, so it was removed again. The lyric animation (timing, easing, sizes, box) is exactly as in your upload.
+
+## Measured (real app, 150 s on the Lyrics page, 12-second songs, software rendering)
+- Your upload: 251 MB -> 446 MB (+196 MB, still rising for the first two minutes)
+- This build: 232 MB -> about 300 MB (+72 MB), flat over the last minute
+- Tests: 15 in `resonance` (incl. your `pending_request_removes_entry_when_dropped`) and 80 in `resonance-core` pass.
+
+---
+
+# Third round: memory growth while skipping songs
+
+Reproduced in the real app with a 160-song library with unique covers, skipping with the Next shortcut
+(Ctrl+Right). Every song change started five heavy jobs for the new song even when it was skipped a moment
+later: two cover decodes (bar size and page size, which also fill the cover cache), a read of the file's
+details, the lyrics search (which can reach a lyrics plugin and the network) and an export of the artwork for
+media-key widgets. Skipped songs were all processed and their covers cached.
+
+## resonance/src/app.rs
+**Change:** A song change within 0.6 s of the previous one counts as skipping. While skipping, the heavy work
+(`load_cover_and_info`, `search_lyrics`, `mpris_metadata`) starts only after the song has stayed current for
+250 ms (`when_settled`), and not at all for songs that were skipped. Everything cheap (title, artist, text,
+audio playback, plugin events, queue) is unchanged and immediate. A single skip behaves exactly as before.
+The lyrics code was split into `load_lyrics` (immediate part) and `search_lyrics` (deferred part).
+**Test added:** `only_quick_successive_changes_count_as_skipping`.
+
+## resonance/src/main.rs
+**Change:** If `GSK_RENDERER` is not set, the app uses the `ngl` renderer. GTK 4.16 and newer default to Vulkan
+on Wayland. `ngl` is what the app is built and tested with, and forcing it already gave you steadier results.
+A `GSK_RENDERER` you set yourself is respected.
+
+## Measured (real app on the Lyrics page, 160 songs, software rendering)
+| Skips per second | Before this round | After |
+|---|---|---|
+| 6 (218 skips)  | +179 MB | +39 MB |
+| 12 (322 skips) | +198 MB | +12 MB |
+
+After one skip, and after a burst of five skips, the screen shows the final song's cover, glow, lyrics and
+format badge correctly. Tests: 15 in `resonance` and 80 in `resonance-core` pass.
+
+## Left as is
+The cover cache is capped at 160 MB by design (`covers.rs`), so memory can still rise to that ceiling when
+you browse a very large library, then stays flat.
+
+---
+
+# Fourth round: leftovers found by reading the code (NOT compiled or run)
+
+- Environment: no Rust toolchain, GTK4, GStreamer or network was available, so none of this was built, tested or profiled.
+- Run `cargo build --release && cargo test` before trusting it.
+
+## resonance/src/covers.rs
+- Problem: `Covers::live` (a debug list of weak texture references) got a new entry on every cover decode in normal use.
+- It was only pruned when `RES_COVER_DEBUG` was set, so in normal use it grew without bound.
+- Change: the list is only filled when `RES_COVER_DEBUG` is set.
+- Change: `RES_COVER_DEBUG` is read once (`debug_on`) instead of on every cache insert.
+- Size of effect: small (one weak ref per decode). It is a real leak but not the main cause of the 100+ MB growth.
+
+## resonance/src/app.rs
+- Problem: the queue list cleared a row's cover only when the row was bound again, never when it was unbound.
+- An unbound queue row kept showing its last cover, which kept that texture alive after the cache evicted it.
+- Songs and Albums lists already had this fix; the Queue list did not.
+- Change: added `connect_unbind` to the queue factory that clears the cover.
+
+## resonance/src/lyrics_view.rs and resonance/src/glow.rs
+- Problem: `flag("RES_NO_BLUR")`, `flag("RES_NO_MASK")` and `flag("RES_NO_GLOW")` scanned the process environment from the draw path.
+- That ran for every line, every word and every frame.
+- Change: these three switches are read once and cached. Behaviour is the same, except that changing them after start-up has no effect.
+
+## Verified by reading, not changed (needs your decision or a profiler)
+- `App::tick` runs every 40 ms for the whole session.
+- While paused it still queries the player position and feeds the seek bar, lyrics and MPRIS.
+- A fix has to keep seeking while paused working, so I did not change it without being able to test it.
+- Cover decodes started for rows that were scrolled past are not cancelled (`gio::spawn_blocking`, no cancellable).
+- Fast scrolling in a big library queues decodes nobody will see. Results are cached, so memory is bounded, but CPU is wasted.
+- `relayout()` rebuilds every line's Pango layouts on any size change. This is a resize cost, not a growth cost.
+- Your earlier heaptrack run showed `textures alive` far above the cache size and a row for every song/album.
+- If that still happens with these builds, `RES_COVER_DEBUG=1` prints the list heights every 3 s, which shows whether the lists are really virtualized.
+
+## Not found
+- No repeated lyrics parsing per frame: lyrics are parsed once per song and `set_lyrics` rebuilds layouts once.
+- No timer or tick callback created more than once: the lyrics and glow tick callbacks are added in `map` and removed in `unmap`.
+- The lyrics path itself uses no channel.
+- Plugins do: `plugins.rs` has two unbounded queues (`async_channel::unbounded` for plugin output, `mpsc::channel` for plugin input).
+- Only matters if a plugin is installed and stops reading or floods output; I did not measure it and did not change it.
+
+---
+
+# Merge into the GitHub tree (0.1.301)
+
+- Base: the GitHub snapshot (`resonance-main_2_.zip`). Only source files below were touched; `Cargo.toml`, `Cargo.lock`, versions, bundled icons, `.github` and `resonance-core` are exactly as on GitHub.
+- GitHub already had round 1 (`lyrics/mod.rs`, line-synced redraws, 30 fps glow cap). It did not have rounds 2-4.
+
+## Taken from the lmao build
+- `resonance/src/app.rs`: skip-deferral of heavy song-change work (round 3), unbind clearing of covers in the Songs, Albums and Queue lists, row debug counters, `RES_COVER_DEBUG` height report.
+- `resonance/src/covers.rs`: cache budget kept at 160 MB (as on GitHub; lmao's test value was 16 MB), cost counted as two copies, debug counters, `debug_on()` (round 4 fix for the unbounded weak-ref list).
+- `resonance/src/main.rs`: `ngl` renderer by default (round 3).
+- `resonance/src/glow.rs`: plain texture instead of scaled texture (round 2), `RES_GLOW_FPS`, `RES_NO_GLOW`, cached flag, and the guard that avoids the GTK `normalize_angle` abort (`angle < 360.0` assertion).
+- `resonance/src/lyrics_view.rs`: `RES_NO_BLUR` / `RES_NO_MASK` switches with cached lookup (round 4).
+
+## Kept from GitHub
+- `resonance/src/lyrics_view.rs`: height-only relayout (`same_text_layout`, `st.base`) and its test. Merged with the lmao edits above, no conflicts.
+- `resonance-core/src/library.rs`: Windows file-URI handling.
+
+## Check before release
+- Built and run by the owner on Linux; not compiled in the environment that produced this merge.
+- `CACHE_BUDGET_BYTES` is 160 MB. Covers are costed as two copies, so about 80 MB of cover pixels fit before eviction.
+
+---
+
+# Fifth round: renderer-side growth (experiment, needs your measurement)
+
+- Evidence from your notes:
+  - `GSK_RENDERER=cairo` stopped the growth; the Vulkan renderer grew too, so the growth is in GTK's GPU renderer, not the Rust heap.
+  - The cover cache is bounded: `textures alive` equals `cache entries` in your latest log.
+  - With a 16 MB cover budget, RssAnon still grew 285 to 412 MB in 14 minutes of normal playback.
+  - The fast skip loop levelled off after the crash fix, so the growth needs sustained lyric animation.
+- Hypothesis (not proven): the renderer caches glyphs and off-screen copies under the exact scale and blur radius of each node, and the line animation passes a new float every frame.
+- `resonance/src/lyrics_view.rs`:
+  - Added `snap_anim` / `snap_to`, which can snap line scale to 1/64 and blur to 1/4 px.
+  - It is OFF by default: the first version had it on and wide lines visibly stepped (1/64 of a 600 px line is about 9 px per step).
+  - Set `RES_SNAP_ANIM=1` only for the A/B memory test.
+  - Tests: `snapping_bounds_the_number_of_distinct_draw_values`, `lines_are_drawn_with_exact_animated_values_by_default`.
+- `resonance/src/app.rs`:
+  - With `RES_COVER_DEBUG=1`, every 3 s a line `mem: t=..s RssAnon=.. MB RssFile=.. MB` is printed.
+  - `RssAnon` is the number that shows a leak; compare its slope between runs.
+- Judge it by the slope of `RssAnon` over 10 to 15 minutes of normal playback on the lyrics page, with and without `RES_SNAP_ANIM=1`.
+- If the slope is the same, this hypothesis is wrong and the next step is a long `heaptrack` run.
