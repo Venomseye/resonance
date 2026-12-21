@@ -100,7 +100,8 @@ impl Covers {
                 } else {
                     gdk::MemoryFormat::R8g8b8
                 };
-                let texture: gdk::Texture = gdk::MemoryTexture::new(d.width, d.height, format, &d.bytes, d.stride).upcast();
+                let texture: gdk::Texture =
+                    gdk::MemoryTexture::new(d.width, d.height, format, &d.bytes, d.stride).upcast();
                 if debug_on() {
                     this.live.borrow_mut().push(texture.downgrade());
                 }
@@ -127,7 +128,11 @@ impl Covers {
             // only one copy.
             let cost = cover.as_ref().map_or(64, |c| {
                 let px = c.texture.width() as usize * c.texture.height() as usize * 4;
-                let glow = if c.glow.is_some() { GLOW_SIDE as usize * GLOW_SIDE as usize * 3 } else { 0 };
+                let glow = if c.glow.is_some() {
+                    GLOW_SIDE as usize * GLOW_SIDE as usize * 3
+                } else {
+                    0
+                };
                 ((px + glow) * 2).max(64)
             });
             this.insert(key.clone(), cover.clone(), cost);
