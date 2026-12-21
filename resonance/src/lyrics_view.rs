@@ -1024,7 +1024,11 @@ fn snap_to(v: f32, steps: f32) -> f32 {
 /// visibly steppy on wide lines (1/64 of a 600 px line is about 9 px), so it
 /// must stay opt-in; normally the exact animated value is drawn.
 fn snap_anim(v: f32, steps: f32) -> f32 {
-    if flag("RES_SNAP_ANIM") { snap_to(v, steps) } else { v }
+    if flag("RES_SNAP_ANIM") {
+        snap_to(v, steps)
+    } else {
+        v
+    }
 }
 
 fn white(a: f32) -> gdk::RGBA {
