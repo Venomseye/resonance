@@ -1,11 +1,9 @@
 mod accent;
-mod alac;
 mod app;
 mod covers;
 mod dialogs;
 mod glow;
 mod lyrics_view;
-mod player;
 mod plugins;
 mod ui;
 
@@ -16,6 +14,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use app::{APP_ID, App};
+use resonance_audio::player;
 
 fn main() -> glib::ExitCode {
     // GTK 4.16+ draws with Vulkan by default on Wayland. The OpenGL (ngl) renderer is what this

@@ -1,4 +1,13 @@
 # Changes in this build
+## 0.1.303: Qt 6 frontend (new) and shared audio crate
+- All crates bumped to 0.1.303.
+- New crate `resonance-qt`: Qt 6 Widgets UI (C++) over a cxx-qt `Backend` QObject, same dark look, accent-from-cover, glow and word-by-word lyrics. See the README section "Qt 6 frontend".
+- New crate `resonance-audio`: `player.rs` and `alac.rs` moved out of `resonance` so both frontends share one GStreamer engine (it now uses `gst::glib`, no GTK dependency). The GTK app imports it; behaviour is unchanged.
+- `Cargo.toml`: `default-members` keeps plain `cargo build` on the GTK app only.
+- `build.yml`: new `Qt 6 frontend` job; the check job installs Qt; the Windows job tests only the non-Qt crates.
+- `scripts/install.sh --qt`, `scripts/sample-rss.sh` (per-PID `RssAnon`/`RssFile` sampler), `data/dev.resonance.Player.Qt.desktop`.
+
+## Earlier changes in this build
 
 Three source files changed. Nothing else in the project was touched.
 

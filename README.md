@@ -1,7 +1,9 @@
 # Resonance
 
-An offline music player for Linux, written in Rust with GTK 4 + libadwaita and
-GStreamer.
+An offline music player for Linux, written in Rust with GStreamer. It has two
+frontends that share the same core (library, queue, shuffle, lyrics, settings)
+and audio engine: **GTK 4 + libadwaita** (`resonance`) and **Qt 6 Widgets**
+(`resonance-qt`).
 
 - **Synced lyrics**: TTML (including Apple-Music-style word timing, duets,
   background vocals, translations and romanization), LRC, Enhanced LRC (word
@@ -94,8 +96,42 @@ automatically.
 - The Windows zip is attached when its build passes. A failing Windows build never blocks the Linux release.
 - `fmt`, `clippy` and tests run on every push and turn the run red when they fail, but they do not stop the release.
 - To make them block releases, set the repository variable `STRICT_RELEASE` to `true` (Settings → Secrets and variables → Actions → Variables).
-- Before committing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` to keep the run green.
+- The `Qt 6 frontend` job builds, tests and packages `resonance-qt` on every push.
+- Before committing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` (needs the Qt development files) to keep the run green.
 
+## Qt 6 frontend
+`resonance-qt` is the same player with a Qt 6 (Widgets) interface and the same dark look:
+pill tabs, the accent colour taken from the cover, rounded covers, the animated glow and the
+word-by-word lyrics view. It reads and writes the same `settings.json` and library cache as
+the GTK app, so you can switch between them. The UI is C++ (`resonance-qt/cpp/`); the Rust
+`Backend` QObject (built with [cxx-qt](https://github.com/KDAB/cxx-qt)) owns the player and
+the shared `resonance-core` / `resonance-audio` crates.
+```sh
+# Ubuntu / Debian
+sudo apt install build-essential pkg-config qt6-base-dev libgl-dev libqt6svg6 \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad
+# Arch: sudo pacman -S qt6-base qt6-svg gst-plugins-good gst-plugins-bad gst-plugins-ugly
+cargo run --release -p resonance-qt     # run from the source tree
+./scripts/install.sh --qt               # install resonance-qt + desktop entry to ~/.local
+```
+A plain `cargo build` builds only the GTK app. `cargo build --workspace` also needs the Qt
+development files. Qt's SVG plugin (`libqt6svg6` / `qt6-svg`) is needed at run time, because all
+icons are bundled SVGs (`data/icons/bundled`, compiled into the binary) tinted in code. A test
+(`cargo test -p resonance-qt`) fails if the UI uses an icon that is not bundled.
+Shortcuts: Space play/pause, M mute, Ctrl+←/→ previous/next, Ctrl+R repeat, Ctrl+S shuffle,
+Ctrl+F search, Ctrl+O add folder, F5 rescan, Ctrl+[ / Ctrl+] lyrics timing, Alt+1…4 pages,
+Ctrl+Q quit. Drop files or folders on the window to play them.
+**Not in the Qt version yet:** plugins, MPRIS media keys, the Preferences / Shortcuts windows
+and the album detail page (albums play, shuffle or queue from the card and its context menu).
+**Memory and CPU:** Qt widgets only keep rows that are on screen. Covers are decoded on two
+worker threads into a 96 MB LRU cache. The 40 ms position timer and the lyrics animation stop
+while paused or when the Lyrics page is not shown. The glow is drawn into a tiny image and
+scaled up, so there is no blur pass. To compare the GTK and Qt apps, run one of them and sample
+it: `./scripts/sample-rss.sh resonance-qt 600 10` (or `resonance`) prints `RssAnon` and
+`RssFile` for one fixed PID. See `resonance_MEMORY-INVESTIGATION.md` for the GTK findings.
+Release builds attach `Resonance-Qt-<version>-linux-x86_64.tar.gz` (binary, desktop file, icon) to the
+CI run as an artifact.
 ## Lyrics lookup order
 
 1. Next to the song, same file name: `.ttml`, `.elrc`, `.lrc`, `.srt`, `.txt`

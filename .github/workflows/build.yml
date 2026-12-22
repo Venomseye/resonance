@@ -89,6 +89,41 @@ jobs:
           path: dist/Resonance-*-x86_64.AppImage
           if-no-files-found: error
 
+  # Qt 6 frontend (Widgets + cxx-qt). Built and tested next to the GTK app;
+  # the artifact is a tarball with the binary, desktop file and icon.
+  qt:
+    name: Qt 6 frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config qt6-base-dev qt6-base-dev-tools libqt6svg6 \
+            libgl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good libglib2.0-dev-bin
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test -p resonance-qt
+      - name: Build
+        run: cargo build --release -p resonance-qt
+      - name: Package
+        run: |
+          set -euo pipefail
+          out=dist/resonance-qt
+          mkdir -p "$out"
+          cp target/release/resonance-qt "$out/"
+          cp data/dev.resonance.Player.Qt.desktop data/icons/hicolor/scalable/apps/dev.resonance.Player.svg "$out/"
+          strip "$out/resonance-qt"
+          ver="$(grep -m1 '^version' resonance-qt/Cargo.toml | cut -d'"' -f2)"
+          tar -C dist -czf "dist/Resonance-Qt-$ver-linux-x86_64.tar.gz" resonance-qt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Resonance-Qt
+          path: dist/Resonance-Qt-*-linux-x86_64.tar.gz
+          if-no-files-found: error
   windows:
     name: Windows
     runs-on: windows-latest
@@ -118,7 +153,7 @@ jobs:
       - name: Build
         run: cargo build --release -p resonance
       - name: Test
-        run: cargo test --workspace
+        run: cargo test -p resonance -p resonance-audio -p resonance-core
       - name: Package
         run: |
           out=dist/Resonance
