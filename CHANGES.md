@@ -192,3 +192,10 @@ you browse a very large library, then stays flat.
   - Reshuffling scattered the sequence but kept its marks, with the same effect.
   - Three tests added. The logic was checked with a Python model, not with `cargo test`.
 - Version bumped to 0.1.302 so the release is distinguishable from the old one.
+- `.github/workflows/build.yml`: releases are now automatic and no longer depend on version bumps or tags.
+  - The old release job needed the format/lint/test job and the Windows build. Any failure there silently skipped the release, so the previous AppImage stayed "latest".
+  - Every push to `main` now updates the rolling `continuous` release; `v*` tags still create permanent releases.
+  - fmt/clippy/tests report separately; set the repository variable `STRICT_RELEASE=true` to make them block releases.
+  - The Windows zip is attached afterwards, only if its build passed.
+  - Runs on `main` and tags queue instead of being cancelled, so a release is never cut off halfway.
+- `README.md`: new "Releases" section, and the right-click menu list names Play After.

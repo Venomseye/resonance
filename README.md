@@ -86,6 +86,16 @@ libgstreamer-plugins-base1.0-dev` and then `./scripts/local-gst-dev.sh`. This
 unpacks the headers into `.sysroot/`, which `.cargo/config.toml` picks up
 automatically.
 
+### Releases
+
+- Every push to `main` builds the AppImage and updates the `continuous` release automatically. No tag and no version bump is needed.
+- Permanent download link: `https://github.com/<owner>/resonance/releases/latest/download/Resonance-x86_64.AppImage`.
+- Pushing a tag such as `v0.2.0` creates a permanent release for that tag.
+- The Windows zip is attached when its build passes. A failing Windows build never blocks the Linux release.
+- `fmt`, `clippy` and tests run on every push and turn the run red when they fail, but they do not stop the release.
+- To make them block releases, set the repository variable `STRICT_RELEASE` to `true` (Settings → Secrets and variables → Actions → Variables).
+- Before committing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` to keep the run green.
+
 ## Lyrics lookup order
 
 1. Next to the song, same file name: `.ttml`, `.elrc`, `.lrc`, `.srt`, `.txt`
@@ -118,7 +128,7 @@ automatically.
 | Ctrl+W / Ctrl+Q | Close / quit |
 | Media keys | Play, pause, stop, next, previous, volume, mute (via MPRIS when unfocused) |
 
-Right-click (or long-press) a song for Play / Play Next / Add to Queue / Go to
+Right-click (or long-press) a song for Play / Play Next / Play After / Add to Queue / Go to
 Album.
 
 ## Files
