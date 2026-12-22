@@ -270,3 +270,29 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
           gh release upload "$tag" Resonance-windows-x86_64.zip --clobber
+  # The Qt 6 tarball is attached the same way: only if its build passed, and
+  # a failing Qt build never blocks or removes the Linux release.
+  attach-qt:
+    name: Attach Qt build
+    needs: [release, qt]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.qt.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Resonance-Qt
+      - name: Upload
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
+          new="$(ls Resonance-Qt-*-linux-x86_64.tar.gz | head -n1)"
+          # Drop Qt tarballs of older versions from the rolling release.
+          gh release view "$tag" --json assets --jq '.assets[].name' \
+            | grep -E '^Resonance-Qt-.*-linux-x86_64\.tar\.gz$' | grep -vx "$new" \
+            | while read -r old; do gh release delete-asset "$tag" "$old" --yes || true; done
+          gh release upload "$tag" "$new" --clobber
