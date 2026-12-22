@@ -292,8 +292,14 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
           new="$(ls Resonance-Qt-*-linux-x86_64.tar.gz | head -n1)"
-          # Drop Qt tarballs of older versions from the rolling release.
-          gh release view "$tag" --json assets --jq '.assets[].name' \
-            | grep -E '^Resonance-Qt-.*-linux-x86_64\.tar\.gz$' | grep -vx "$new" \
-            | while read -r old; do gh release delete-asset "$tag" "$old" --yes || true; done
+          # Drop Qt tarballs of older versions from the release. grep exits 1
+          # when nothing matches, which pipefail would make fatal, so each grep
+          # is wrapped in `|| true` and an empty list simply skips the loop.
+          names="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          old_assets="$(printf '%s\n' "$names" \
+            | { grep -E '^Resonance-Qt-.*-linux-x86_64\.tar\.gz$' || true; } \
+            | { grep -vxF "$new" || true; })"
+          for old in $old_assets; do
+            gh release delete-asset "$tag" "$old" --yes || true
+          done
           gh release upload "$tag" "$new" --clobber
