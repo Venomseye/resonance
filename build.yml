@@ -32,7 +32,8 @@ jobs:
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-base \
-            libglib2.0-dev-bin
+            libglib2.0-dev-bin \
+            qt6-base-dev qt6-base-dev-tools libgl-dev libqt6svg6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
