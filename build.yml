@@ -1,0 +1,237 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Runs on main and on tags may be in the middle of publishing a release, so
+  # they queue instead of being cancelled. Branches and PRs still cancel.
+  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Quality report. It turns the run red when something is off, but the release
+  # does not wait for it unless the repository variable STRICT_RELEASE is "true".
+  check:
+    name: Format, lint, test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-base \
+            libglib2.0-dev-bin
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  appimage:
+    name: AppImage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-alsa gstreamer1.0-pulseaudio \
+            libglib2.0-dev-bin file curl desktop-file-utils \
+            libfuse2t64 squashfs-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache packaging tools
+        uses: actions/cache@v4
+        with:
+          path: build/tools
+          key: appimage-tools-${{ hashFiles('scripts/build-appimage.sh') }}
+
+      - name: Build AppImage
+        env:
+          # GitHub runners have no FUSE; let the AppImage tools unpack themselves.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: bash ./scripts/build-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Resonance-AppImage
+          path: dist/Resonance-*-x86_64.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-plugins-ugly
+            mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+      - name: Build
+        run: cargo build --release -p resonance
+      - name: Test
+        run: cargo test --workspace
+      - name: Package
+        run: |
+          out=dist/Resonance
+          mkdir -p "$out/bin" "$out/lib" "$out/share"
+          cp target/release/resonance.exe "$out/bin/"
+          # Runtime DLLs (everything resolved from the MSYS2 prefix).
+          ldd target/release/resonance.exe | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$out/bin/"
+          cp -r /ucrt64/lib/gstreamer-1.0 "$out/lib/"
+          cp -r /ucrt64/lib/gdk-pixbuf-2.0 "$out/lib/"
+          cp /ucrt64/libexec/gstreamer-1.0/gst-plugin-scanner.exe "$out/bin/" || true
+          # Plugin DLLs pull in more libraries; copy those too.
+          for f in "$out"/lib/gstreamer-1.0/*.dll "$out"/lib/gdk-pixbuf-2.0/*/loaders/*.dll; do
+            ldd "$f" | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/"
+          done
+          mkdir -p "$out/share/glib-2.0" "$out/share/icons"
+          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
+          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
+          cp -r /ucrt64/share/icons/hicolor "$out/share/icons/" || true
+          cd dist && zip -qr Resonance-windows-x86_64.zip Resonance
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Resonance-Windows
+          path: dist/Resonance-windows-x86_64.zip
+          if-no-files-found: error
+
+  # Linux release: published as soon as the AppImage is built.
+  #   push to main  -> the rolling "continuous" release is updated in place
+  #                    (stable link: releases/latest/download/Resonance-x86_64.AppImage)
+  #   push of v*    -> a permanent release named after the tag
+  # Set the repository variable STRICT_RELEASE to "true" to also require
+  # fmt/clippy/tests to pass before publishing.
+  release:
+    name: Publish release
+    needs: [check, appimage]
+    if: ${{ !cancelled() && needs.appimage.result == 'success' && (needs.check.result == 'success' || vars.STRICT_RELEASE != 'true') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Resonance-AppImage
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          app="$(ls Resonance-*-x86_64.AppImage | head -n1)"
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$app" --clobber
+            else
+              gh release create "$tag" "$app" --title "Resonance ${tag#v}" \
+                --generate-notes --verify-tag --latest=false
+            fi
+            exit 0
+          fi
+
+          tag=continuous
+          ver="${app#Resonance-}"; ver="${ver%-x86_64.AppImage}"
+          sha7="${GITHUB_SHA::7}"
+          subject="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.commit.message | split("\n")[0]')"
+          mv "$app" Resonance-x86_64.AppImage
+
+          # Point the rolling tag at this commit (create it the first time).
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          {
+            echo "Automatic build of \`main\` at \`$sha7\` (build #$GITHUB_RUN_NUMBER)."
+            echo
+            echo "Latest commit: $subject"
+            echo
+            echo "Download \`Resonance-x86_64.AppImage\`, make it executable and run it."
+            echo
+            echo "Build log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > notes.md
+          title="Resonance $ver - build #$GITHUB_RUN_NUMBER ($sha7)"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$title" --notes-file notes.md --prerelease=false --latest
+            # Drop the previous build's Windows zip so it can never be mistaken for this one.
+            gh release delete-asset "$tag" Resonance-windows-x86_64.zip --yes 2>/dev/null || true
+          else
+            gh release create "$tag" --title "$title" --notes-file notes.md --verify-tag --latest
+          fi
+          gh release upload "$tag" Resonance-x86_64.AppImage --clobber
+
+  # The Windows zip is attached afterwards, only if that build passed.
+  # A failing Windows build never blocks or removes the Linux release.
+  attach-windows:
+    name: Attach Windows build
+    needs: [release, windows]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Resonance-Windows
+      - name: Upload
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
+          gh release upload "$tag" Resonance-windows-x86_64.zip --clobber
