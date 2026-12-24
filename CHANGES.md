@@ -1,11 +1,12 @@
 # Changes in this build
-## 0.1.303: Qt 6 frontend (new) and shared audio crate
-- All crates bumped to 0.1.303.
-- New crate `resonance-qt`: Qt 6 Widgets UI (C++) over a cxx-qt `Backend` QObject, same dark look, accent-from-cover, glow and word-by-word lyrics. See the README section "Qt 6 frontend".
-- New crate `resonance-audio`: `player.rs` and `alac.rs` moved out of `resonance` so both frontends share one GStreamer engine (it now uses `gst::glib`, no GTK dependency). The GTK app imports it; behaviour is unchanged.
-- `Cargo.toml`: `default-members` keeps plain `cargo build` on the GTK app only.
-- `build.yml`: new `Qt 6 frontend` job; the check job installs Qt; the Windows job tests only the non-Qt crates.
-- `scripts/install.sh --qt`, `scripts/sample-rss.sh` (per-PID `RssAnon`/`RssFile` sampler), `data/dev.resonance.Player.Qt.desktop`.
+## 0.1.303: Qt 6 replaces GTK
+- The GTK 4 / libadwaita app (old `resonance` crate) is removed. The Qt 6 Widgets app is now the `resonance` crate and binary, for Linux and Windows. The GTK code stays in git history.
+- New crate `resonance-audio`: `player.rs` and `alac.rs` moved out of the app (they now use `gst::glib`, no GTK dependency). `Player` has `pump_main_context()` for event loops that are not GLib based.
+- Windows: Qt does not use GLib there, so a 10 ms timer pumps the GLib main context (GStreamer bus). Settings and cache use `%APPDATA%` / `%LOCALAPPDATA%`. Verified on Linux with `QT_NO_GLIB=1`; the Windows build itself has not been run.
+- Packaging: the AppImage script bundles Qt (linuxdeploy-plugin-qt) instead of GTK; the Windows job builds the Qt app with MSYS2 and `windeployqt`; the CI check job installs Qt instead of GTK.
+- `scripts/install.sh` installs the Qt app, `scripts/sample-rss.sh` samples `RssAnon`/`RssFile` of one PID.
+- Not ported yet: plugins, MPRIS, the Preferences / Plugins / Shortcuts windows, the album detail page.
+- All crates are 0.1.303.
 
 ## Earlier changes in this build
 

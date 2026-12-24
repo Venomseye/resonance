@@ -1,6 +1,6 @@
 #include "models.h"
 
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 static constexpr const char *kMime = "application/x-resonance-queue-row";
 

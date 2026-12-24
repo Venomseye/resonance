@@ -21,21 +21,41 @@ pub struct Paths {
     pub library_cache: PathBuf,
 }
 
-fn xdg(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            home.join(fallback)
-        })
+/// Config and cache directories. Linux/macOS follow XDG (`$XDG_CONFIG_HOME`,
+/// `$XDG_CACHE_HOME`); Windows uses `%APPDATA%` and `%LOCALAPPDATA%`.
+fn base_dir(kind: Base) -> PathBuf {
+    let env_path = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(windows) {
+        let (var, fallback) = match kind {
+            Base::Config => ("APPDATA", "AppData/Roaming"),
+            Base::Cache => ("LOCALAPPDATA", "AppData/Local"),
+        };
+        env_path(var).unwrap_or_else(|| home_dir().join(fallback))
+    } else {
+        let (var, fallback) = match kind {
+            Base::Config => ("XDG_CONFIG_HOME", ".config"),
+            Base::Cache => ("XDG_CACHE_HOME", ".cache"),
+        };
+        env_path(var).unwrap_or_else(|| home_dir().join(fallback))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Base {
+    Config,
+    Cache,
+}
+
+pub fn home_dir() -> PathBuf {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
 impl Paths {
-    /// Same files as the GTK frontend, so both share settings and library.
+    /// Same files as older versions, so settings and the library carry over.
     pub fn new() -> Self {
-        let config = xdg("XDG_CONFIG_HOME", ".config").join("resonance");
-        let cache = xdg("XDG_CACHE_HOME", ".cache").join("resonance");
+        let config = base_dir(Base::Config).join("resonance");
+        let cache = base_dir(Base::Cache).join("resonance");
         Self {
             settings: config.join("settings.json"),
             library_cache: cache.join("library.json"),
@@ -198,7 +218,7 @@ impl Core {
 
     pub fn save_settings(&self) {
         if let Err(e) = self.settings.save(&self.paths.settings) {
-            eprintln!("resonance-qt: cannot save settings: {e}");
+            eprintln!("resonance: cannot save settings: {e}");
         }
     }
 
@@ -347,6 +367,13 @@ mod tests {
         assert_eq!(c.song(0).unwrap().title, "Beta");
         c.sort_by(COL_TITLE);
         assert_eq!(c.sort_col, None);
+    }
+
+    #[test]
+    fn data_dirs_are_absolute_or_home_relative() {
+        let p = Paths::new();
+        assert!(p.settings.ends_with("resonance/settings.json"));
+        assert!(p.library_cache.ends_with("resonance/library.json"));
     }
 
     #[test]

@@ -254,10 +254,18 @@ pub mod qobject {
     extern "Rust" {
         #[cxx_name = "resonanceCoverBytes"]
         fn resonance_cover_bytes(path: &QString) -> QByteArray;
+        /// Run pending GLib events (GStreamer bus messages). Needed where Qt
+        /// does not use the GLib main loop, e.g. on Windows.
+        #[cxx_name = "resonancePumpGlib"]
+        fn resonance_pump_glib();
     }
 }
 
 use qobject::Backend;
+
+fn resonance_pump_glib() {
+    resonance_audio::player::pump_main_context();
+}
 
 fn resonance_cover_bytes(path: &QString) -> QByteArray {
     let p = PathBuf::from(path.to_string());
@@ -527,7 +535,7 @@ impl Backend {
         std::thread::spawn(move || {
             let tracks = library::scan(&dirs, &cache, |_| {});
             if let Err(e) = library::save_cache(&cache_path, &tracks) {
-                eprintln!("resonance-qt: cannot save library cache: {e}");
+                eprintln!("resonance: cannot save library cache: {e}");
             }
             let _ = thread.queue(move |b| b.finish_scan(tracks));
         });
@@ -1125,8 +1133,7 @@ impl Backend {
 }
 
 fn music_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let p = home.join("Music");
+    let p = app::home_dir().join("Music");
     p.is_dir().then_some(p)
 }
 

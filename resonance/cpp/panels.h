@@ -12,7 +12,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 using namespace Qt::StringLiterals;
 

@@ -34,6 +34,13 @@ pub enum PlayerEvent {
 const ANALYZER_BINS: u32 = 1024;
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(33);
 
+/// Dispatch pending events of the default GLib main context (bus watches,
+/// timeouts). Frontends whose event loop is not GLib-based (Qt on Windows)
+/// call this regularly; with a GLib-based loop it is not needed.
+pub fn pump_main_context() {
+    let ctx = glib::MainContext::default();
+    while ctx.iteration(false) {}
+}
 /// Verify GStreamer and playbin are usable before building the UI.
 pub fn preflight() -> Result<(), String> {
     gst::init().map_err(|e| format!("GStreamer init failed: {e}"))?;

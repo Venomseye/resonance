@@ -1,6 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["resonance", "resonance-audio", "resonance-core", "resonance-qt"]
-# A plain `cargo build` / `cargo run` builds only the GTK app; the Qt frontend
-# needs Qt 6 development files, so build it explicitly with `-p resonance-qt`.
-default-members = ["resonance", "resonance-audio", "resonance-core"]
+members = ["resonance", "resonance-audio", "resonance-core"]

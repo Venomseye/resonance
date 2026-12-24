@@ -1,3 +1,6 @@
+> **Status:** plugins are not supported in the Qt version yet. This page describes the protocol
+> the earlier GTK version implemented (`resonance-core` still contains the parser).
+
 # Writing Resonance plugins
 
 A plugin is a folder with a `plugin.toml` manifest and an executable, in any
@@ -111,4 +114,4 @@ for line in sys.stdin:
 
 Complete examples are in [`examples/plugins/`](examples/plugins):
 `lyrics-folder` (lyrics provider), `now-playing` (events, control, actions) and
-`spectrum` (a GTK 4 visualizer window driven by `audio.spectrum`).
+`spectrum` (a visualizer window driven by `audio.spectrum`).

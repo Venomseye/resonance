@@ -8,7 +8,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QVBoxLayout>
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 // ------------------------------------------------------------- ElidedLabel
 

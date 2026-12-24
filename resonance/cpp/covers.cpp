@@ -8,7 +8,7 @@
 #include <QPainterPath>
 #include <QRunnable>
 #include <memory>
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 namespace {
 constexpr qint64 kBudgetBytes = 96ll * 1024 * 1024;

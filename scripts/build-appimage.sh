@@ -7,8 +7,8 @@
 # first time, to download pinned packaging tools into build/tools/. Every
 # download is checked against the SHA-256 below.
 #
-# The AppImage bundles GTK 4, libadwaita, GStreamer and a curated set of
-# audio-only GStreamer plugins. It runs on distributions whose glibc is at
+# The AppImage bundles Qt 6 (with the SVG icon engine and Wayland plugins),
+# GStreamer and a curated set of audio-only GStreamer plugins. It runs on distributions whose glibc is at
 # least as new as the build machine's (Ubuntu 24.04 → glibc 2.39).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,13 +23,13 @@ VERSION="$(grep -m1 '^version' resonance/Cargo.toml | cut -d'"' -f2)"
 LINUXDEPLOY_TAG="1-alpha-20251107-1"
 PATCHELF_VER="0.19.3"
 RUNTIME_TAG="20251108"
-GTK_PLUGIN_REV="7a3fbc31a9e5075073ff8790f26effbac5f84453"
+QT_PLUGIN_TAG="1-alpha-20250213-1"
 GST_PLUGIN_REV="432af639725bc8b99df12351e86bb2e8a6b3585f"
 
 # name|url|sha256 (an empty sha is recorded in build/tools/SHA256SUMS on first download)
 TOOL_LIST=(
   "linuxdeploy-x86_64.AppImage|https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_TAG/linuxdeploy-x86_64.AppImage|c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
-  "linuxdeploy-plugin-gtk.sh|https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/$GTK_PLUGIN_REV/linuxdeploy-plugin-gtk.sh|b0f4cbc684a0103a9651f0955b635eaea0096b3a66c0f5a2c2aa337960375171"
+  "linuxdeploy-plugin-qt-x86_64.AppImage|https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/$QT_PLUGIN_TAG/linuxdeploy-plugin-qt-x86_64.AppImage|15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724"
   "linuxdeploy-plugin-gstreamer.sh|https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gstreamer/$GST_PLUGIN_REV/linuxdeploy-plugin-gstreamer.sh|d1cf90701047aa9583c274bb66dd82db352255374fbfb8f3c4c89a05fe23bce0"
   "runtime-x86_64-$RUNTIME_TAG|https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_TAG/runtime-x86_64|2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
   "patchelf-$PATCHELF_VER-x86_64.tar.gz|https://github.com/NixOS/patchelf/releases/download/$PATCHELF_VER/patchelf-$PATCHELF_VER-x86_64.tar.gz|38861b171079e440b25ac86483284f690d0ee7921dba98b0c8fe04a9b0a11667"
@@ -79,7 +79,7 @@ fetch_tools() {
 
 check_deps() {
   local missing=()
-  for c in cargo pkg-config glib-compile-schemas file curl sha256sum; do
+  for c in cargo pkg-config qmake6 file curl sha256sum; do
     command -v "$c" >/dev/null || missing+=("$c")
   done
   if [ ${#missing[@]} -gt 0 ]; then
@@ -100,8 +100,6 @@ mkdir -p "$APPDIR/usr/bin" "$WORK/gst-plugins"
 install -Dm755 target/release/resonance "$APPDIR/usr/bin/resonance"
 install -Dm644 "data/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "data/icons/hicolor/scalable/apps/$APP_ID.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
-install -Dm644 "data/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
-  "$APPDIR/usr/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg"
 
 GST_SYS_DIR="/usr/lib/$(uname -m)-linux-gnu/gstreamer-1.0"
 for p in "${GST_PLUGINS[@]}"; do
@@ -115,26 +113,21 @@ done
 
 export PATH="$TOOLS/bin:$TOOLS:$PATH"
 export APPIMAGE_EXTRACT_AND_RUN=1   # works without FUSE (containers, CI)
-export DEPLOY_GTK_VERSION=4
+export QMAKE="$(command -v qmake6)"
+export EXTRA_QT_MODULES="svg"
+export EXTRA_QT_PLUGINS="svg;iconengines;imageformats;wayland-shell-integration;wayland-graphics-integration-client"
+export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so"
 export GSTREAMER_PLUGINS_DIR="$WORK/gst-plugins"
 export GSTREAMER_HELPERS_DIR="/usr/lib/$(uname -m)-linux-gnu/gstreamer1.0/gstreamer-1.0"
 export NO_STRIP=1                   # bundled strip is too old for new ELF sections
 
-log "Bundling libraries (GTK, libadwaita, GStreamer)"
+log "Bundling libraries (Qt, GStreamer)"
 linuxdeploy-x86_64.AppImage --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/resonance" \
   --desktop-file "$APPDIR/usr/share/applications/$APP_ID.desktop" \
   --icon-file "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
-  --plugin gtk --plugin gstreamer
+  --plugin qt --plugin gstreamer
 
-# The GTK plugin's hook forces X11 and a fixed GTK_THEME. GTK 4 runs fine on
-# Wayland, and libadwaita does not support GTK_THEME (it breaks dark mode).
-hook="$APPDIR/apprun-hooks/linuxdeploy-plugin-gtk.sh"
-sed -i -e '/^export GDK_BACKEND=/d' -e '/^export GTK_THEME=/d' "$hook"
-if grep -qE '^export (GDK_BACKEND|GTK_THEME)=' "$hook"; then
-  echo "Failed to patch $hook" >&2
-  exit 1
-fi
 # Only used by shell completion; not needed at runtime.
 find "$APPDIR/usr/lib" -name gst-completion-helper -delete
 

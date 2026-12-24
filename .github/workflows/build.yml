@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            build-essential pkg-config \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-base \
             libglib2.0-dev-bin \
@@ -60,7 +60,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            build-essential pkg-config qt6-base-dev qt6-base-dev-tools libgl-dev libqt6svg6 \
+            qt6-wayland libxkbcommon-x11-0 libxcb-cursor0 \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
@@ -90,41 +91,6 @@ jobs:
           path: dist/Resonance-*-x86_64.AppImage
           if-no-files-found: error
 
-  # Qt 6 frontend (Widgets + cxx-qt). Built and tested next to the GTK app;
-  # the artifact is a tarball with the binary, desktop file and icon.
-  qt:
-    name: Qt 6 frontend
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config qt6-base-dev qt6-base-dev-tools libqt6svg6 \
-            libgl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good libglib2.0-dev-bin
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Test
-        run: cargo test -p resonance-qt
-      - name: Build
-        run: cargo build --release -p resonance-qt
-      - name: Package
-        run: |
-          set -euo pipefail
-          out=dist/resonance-qt
-          mkdir -p "$out"
-          cp target/release/resonance-qt "$out/"
-          cp data/dev.resonance.Player.Qt.desktop data/icons/hicolor/scalable/apps/dev.resonance.Player.svg "$out/"
-          strip "$out/resonance-qt"
-          ver="$(grep -m1 '^version' resonance-qt/Cargo.toml | cut -d'"' -f2)"
-          tar -C dist -czf "dist/Resonance-Qt-$ver-linux-x86_64.tar.gz" resonance-qt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Resonance-Qt
-          path: dist/Resonance-Qt-*-linux-x86_64.tar.gz
-          if-no-files-found: error
   windows:
     name: Windows
     runs-on: windows-latest
@@ -142,44 +108,45 @@ jobs:
             mingw-w64-ucrt-x86_64-toolchain
             mingw-w64-ucrt-x86_64-rust
             mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-gstreamer
             mingw-w64-ucrt-x86_64-gst-plugins-base
             mingw-w64-ucrt-x86_64-gst-plugins-good
             mingw-w64-ucrt-x86_64-gst-plugins-bad
             mingw-w64-ucrt-x86_64-gst-plugins-ugly
             mingw-w64-ucrt-x86_64-gst-libav
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
       - name: Build
+        env:
+          QMAKE: /ucrt64/bin/qmake6
         run: cargo build --release -p resonance
       - name: Test
-        run: cargo test -p resonance -p resonance-audio -p resonance-core
+        env:
+          QMAKE: /ucrt64/bin/qmake6
+        run: cargo test --workspace
       - name: Package
         run: |
           out=dist/Resonance
-          mkdir -p "$out/bin" "$out/lib" "$out/share"
+          mkdir -p "$out/bin" "$out/lib"
           cp target/release/resonance.exe "$out/bin/"
-          # Runtime DLLs (everything resolved from the MSYS2 prefix).
-          ldd target/release/resonance.exe | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$out/bin/"
+          # Qt DLLs, platform/style/SVG/image plugins and the Qt translations it needs.
+          windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
+            --dir "$out/bin" "$out/bin/resonance.exe"
+          # Everything else resolved from the MSYS2 prefix (GStreamer, glib, ...).
+          ldd target/release/resonance.exe | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/"
           cp -r /ucrt64/lib/gstreamer-1.0 "$out/lib/"
-          cp -r /ucrt64/lib/gdk-pixbuf-2.0 "$out/lib/"
           cp /ucrt64/libexec/gstreamer-1.0/gst-plugin-scanner.exe "$out/bin/" || true
           # Plugin DLLs pull in more libraries; copy those too.
-          for f in "$out"/lib/gstreamer-1.0/*.dll "$out"/lib/gdk-pixbuf-2.0/*/loaders/*.dll; do
-            ldd "$f" | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/"
+          for f in "$out"/lib/gstreamer-1.0/*.dll "$out"/bin/*/*.dll; do
+            ldd "$f" 2>/dev/null | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/" || true
           done
-          mkdir -p "$out/share/glib-2.0" "$out/share/icons"
-          cp -r /ucrt64/share/glib-2.0/schemas "$out/share/glib-2.0/"
-          cp -r /ucrt64/share/icons/Adwaita "$out/share/icons/"
-          cp -r /ucrt64/share/icons/hicolor "$out/share/icons/" || true
           cd dist && zip -qr Resonance-windows-x86_64.zip Resonance
       - uses: actions/upload-artifact@v4
         with:
           name: Resonance-Windows
           path: dist/Resonance-windows-x86_64.zip
           if-no-files-found: error
-
   # Linux release: published as soon as the AppImage is built.
   #   push to main  -> the rolling "continuous" release is updated in place
   #                    (stable link: releases/latest/download/Resonance-x86_64.AppImage)
@@ -271,35 +238,3 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
           gh release upload "$tag" Resonance-windows-x86_64.zip --clobber
-  # The Qt 6 tarball is attached the same way: only if its build passed, and
-  # a failing Qt build never blocks or removes the Linux release.
-  attach-qt:
-    name: Attach Qt build
-    needs: [release, qt]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.qt.result == 'success' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Resonance-Qt
-      - name: Upload
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
-          new="$(ls Resonance-Qt-*-linux-x86_64.tar.gz | head -n1)"
-          # Drop Qt tarballs of older versions from the release. grep exits 1
-          # when nothing matches, which pipefail would make fatal, so each grep
-          # is wrapped in `|| true` and an empty list simply skips the loop.
-          names="$(gh release view "$tag" --json assets --jq '.assets[].name')"
-          old_assets="$(printf '%s\n' "$names" \
-            | { grep -E '^Resonance-Qt-.*-linux-x86_64\.tar\.gz$' || true; } \
-            | { grep -vxF "$new" || true; })"
-          for old in $old_assets; do
-            gh release delete-asset "$tag" "$old" --yes || true
-          done
-          gh release upload "$tag" "$new" --clobber

@@ -87,7 +87,7 @@ QPixmap pixmap(const QString &name, const QColor &color, int size, qreal dpr) {
     p.setRenderHint(QPainter::Antialiasing);
     if (base.isNull()) {
         // Missing icon: draw a visible placeholder instead of nothing.
-        qWarning("resonance-qt: icon '%s' could not be loaded", qPrintable(name));
+        qWarning("resonance: icon '%s' could not be loaded", qPrintable(name));
         p.setPen(QPen(color, qMax(1.0, px / 12.0)));
         p.drawRoundedRect(QRectF(px * 0.2, px * 0.2, px * 0.6, px * 0.6), px * 0.1, px * 0.1);
     } else {

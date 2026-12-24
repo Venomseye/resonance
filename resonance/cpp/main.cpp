@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 #include "theme.h"
 
+#include <QAbstractEventDispatcher>
 #include <QApplication>
 #include <QIcon>
 #include <QLabel>
@@ -10,7 +11,7 @@
 #include <QPalette>
 #include <QStyleFactory>
 #include <QTimer>
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 static void applyDarkPalette(QApplication &app) {
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
@@ -41,6 +42,15 @@ extern "C" int resonance_run(int argc, char **argv) {
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dev.resonance.Player.svg")));
     applyDarkPalette(app);
     app.setStyleSheet(Theme::i().styleSheet());
+
+    // GStreamer reports through the GLib main context. Qt drives it itself on
+    // Linux; elsewhere (Windows) we pump it from a timer.
+    QTimer glibPump;
+    if (!QAbstractEventDispatcher::instance()->inherits("QEventDispatcherGlib")) {
+        glibPump.setInterval(10);
+        QObject::connect(&glibPump, &QTimer::timeout, [] { resonancePumpGlib(); });
+        glibPump.start();
+    }
 
     Backend backend;
     const QString err = backend.start();

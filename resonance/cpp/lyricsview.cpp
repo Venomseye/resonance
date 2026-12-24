@@ -10,7 +10,7 @@
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
-#include "resonance-qt/src/bridge.cxxqt.h"
+#include "resonance/src/bridge.cxxqt.h"
 
 namespace {
 constexpr qreal kFeather = 26;       // width of the highlight's soft edge
