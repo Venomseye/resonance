@@ -65,13 +65,15 @@ extern "C" int resonance_run(int argc, char **argv) {
     QStringList paths = app.arguments().mid(1);
     paths.removeIf([](const QString &a) { return a.startsWith(QLatin1Char('-')); });
     if (!paths.isEmpty()) window.openPaths(paths);
-    // Developer hook: RES_QT_SHOT=file.png [RES_QT_PAGE=n] [RES_QT_PLAY=1] saves a screenshot and exits.
+    // Developer hook: RES_QT_SHOT=file.png [RES_QT_PAGE=n] [RES_QT_PLAY=1] [RES_QT_SEARCH=text]
+    // saves a screenshot and exits. RES_QT_SEARCH types into the page's search field.
     if (qEnvironmentVariableIsSet("RES_QT_SHOT")) {
         const QString file = qEnvironmentVariable("RES_QT_SHOT");
         window.resize(1100, 720);
         QTimer::singleShot(500, &window, [&window, &backend] {
-            window.showPage(qEnvironmentVariableIntValue("RES_QT_PAGE"));
             if (qEnvironmentVariableIsSet("RES_QT_PLAY")) backend.play_song(qEnvironmentVariableIntValue("RES_QT_PLAY") - 1);
+            window.showPage(qEnvironmentVariableIntValue("RES_QT_PAGE"));
+            if (qEnvironmentVariableIsSet("RES_QT_SEARCH")) window.typeSearch(qEnvironmentVariable("RES_QT_SEARCH"));
         });
         QTimer::singleShot(qEnvironmentVariableIntValue("RES_QT_WAIT") > 0 ? qEnvironmentVariableIntValue("RES_QT_WAIT") : 2500, &window, [&window, &app, file] {
             const bool ok = window.grab().save(file);

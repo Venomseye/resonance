@@ -1,5 +1,9 @@
 //! Resonance, Qt 6 frontend. The UI is written in C++ (Qt Widgets, see `cpp/`)
 //! and talks to the shared Rust core through the `Backend` QObject.
+// Windows: release builds are GUI-subsystem executables, so starting the app
+// does not open a console window. Debug builds keep the console for log output.
+// Ignored on other platforms.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod bridge;
 mod state;
 
@@ -14,10 +18,7 @@ unsafe extern "C" {
 
 fn main() {
     let args: Vec<CString> = std::env::args_os()
-        .map(|a| {
-            use std::os::unix::ffi::OsStrExt;
-            CString::new(a.as_bytes()).unwrap_or_default()
-        })
+        .map(|a| CString::new(a.as_encoded_bytes()).unwrap_or_default())
         .collect();
     let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr() as *mut c_char).collect();
     argv.push(std::ptr::null_mut());

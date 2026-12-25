@@ -20,7 +20,7 @@ QVariant SongsModel::data(const QModelIndex &index, int role) const {
     case AlbumRole: return m_b->song_album(r);
     case PathRole: return m_b->song_path(r);
     case DurationRole: return qlonglong(m_b->song_duration(r));
-    case PlayingRole: return !m_now.isEmpty() && m_b->song_path(r) == m_now;
+    case PlayingRole: return r == m_nowRow;
     }
     return {};
 }
@@ -61,6 +61,8 @@ void AlbumsModel::reload() {
 QueueModel::QueueModel(Backend *b, QObject *parent) : QAbstractListModel(parent), m_b(b) {}
 
 int QueueModel::rowCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : m_rows; }
+// Rows are rows of the Queue list; the backend maps them to queue positions
+// when the queue is being searched.
 
 QVariant QueueModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() >= m_rows) return {};
@@ -78,6 +80,7 @@ QVariant QueueModel::data(const QModelIndex &index, int role) const {
 
 Qt::ItemFlags QueueModel::flags(const QModelIndex &index) const {
     Qt::ItemFlags f = QAbstractListModel::flags(index);
+    if (m_b->queue_searching()) return f; // no reordering of a filtered list
     return index.isValid() ? (f | Qt::ItemIsDragEnabled) : (f | Qt::ItemIsDropEnabled);
 }
 
@@ -91,7 +94,7 @@ QMimeData *QueueModel::mimeData(const QModelIndexList &indexes) const {
 }
 
 bool QueueModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int row, int, const QModelIndex &parent) {
-    if (action != Qt::MoveAction || !data->hasFormat(QString::fromLatin1(kMime))) return false;
+    if (action != Qt::MoveAction || !data->hasFormat(QString::fromLatin1(kMime)) || m_b->queue_searching()) return false;
     const int from = data->data(QString::fromLatin1(kMime)).toInt();
     int to = row >= 0 ? row : (parent.isValid() ? parent.row() : m_rows);
     if (to > from) --to; // the row is removed before it is re-inserted
@@ -101,7 +104,7 @@ bool QueueModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int 
 }
 
 void QueueModel::reload() {
-    const int n = m_b->queue_count();
+    const int n = m_b->queue_view_count();
     if (n == m_rows) {
         // Same length (track change, reorder): keep selection and scroll position.
         if (n > 0) emit dataChanged(index(0), index(n - 1));

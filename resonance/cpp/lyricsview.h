@@ -3,6 +3,8 @@
 #pragma once
 #include <QColor>
 #include <QElapsedTimer>
+#include <QGlyphRun>
+#include <QImage>
 #include <QTextLayout>
 #include <QTimer>
 #include <QWidget>
@@ -38,9 +40,17 @@ protected:
     void wheelEvent(QWheelEvent *) override;
 
 private:
+    /// Glyphs of one word on one visual line, cached at layout time so the
+    /// word can be drawn (and popped) on its own without re-shaping text.
+    struct Seg {
+        int line = 0;           // visual line index in the layout
+        QList<QGlyphRun> runs;  // positions relative to the layout origin
+        QRectF box;             // union of the runs' bounding rects
+    };
     struct Word {
         qint64 start, end;
         int from, len; // UTF-16 offsets into the layout text
+        std::vector<Seg> segs;
     };
     struct Line {
         qint64 start = 0, end = 0;
@@ -49,18 +59,21 @@ private:
         std::vector<Word> words, bgWords;
         std::unique_ptr<QTextLayout> main, bg, tr, ro;
         qreal y = 0, h = 0;
-        qreal lit = 0; // 0 = idle, 1 = active (smoothed)
+        QRectF textBox; // ink area of all layouts, relative to (left edge, line top)
+        qreal lit = 0;  // 0 = idle, 1 = active (smoothed)
     };
 
     void layoutLines();
     void layoutOne(Line &l, qreal width);
+    static void cacheGlyphs(QTextLayout &lay, std::vector<Word> &words);
     void tick();
     void updateTimer();
     void paintGlow(QPainter &p);
     void paintStatus(QPainter &p);
     void paintLine(QPainter &p, Line &l, qreal top, int index);
-    void drawLayout(QPainter &p, QTextLayout &lay, const std::vector<Word> &words, const QPointF &origin, qreal width,
-                    bool sung, QColor base, qreal lit, qint64 pos);
+    void paintBand(QPainter &p, const Line &l, qreal top);
+    void drawLayout(QPainter &p, QTextLayout &lay, const std::vector<Word> &words, const QPointF &origin, bool sung,
+                    QColor base, qreal lit, qint64 pos);
     qint64 position() const;
     int lineAt(const QPointF &pos) const;
     qreal anchorY() const { return height() * 0.36; }
@@ -92,6 +105,7 @@ private:
     qreal m_time = 0;
     bool m_visible = false;
     QList<QColor> m_glow;
+    QImage m_glowImg; // reused every frame
     int m_pressLine = -1;
     QPointF m_pressPos;
 };

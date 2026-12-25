@@ -244,11 +244,23 @@ pub fn folder_cover(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-/// Scan folders recursively. Tracks whose mtime matches the cache are reused.
+/// Scan folders recursively. Tracks whose mtime matches the cache are reused;
+/// new or changed files are read on several threads.
 /// `progress` is called with the number of files processed so far.
-pub fn scan(dirs: &[PathBuf], cache: &[Track], mut progress: impl FnMut(usize)) -> Vec<Track> {
-    let cached: HashMap<&Path, &Track> = cache.iter().map(|t| (t.path.as_path(), t)).collect();
+pub fn scan<T: std::borrow::Borrow<Track>>(
+    dirs: &[PathBuf],
+    cache: &[T],
+    mut progress: impl FnMut(usize),
+) -> Vec<Track> {
+    let cached: HashMap<&Path, &Track> = cache
+        .iter()
+        .map(|t| {
+            let t: &Track = t.borrow();
+            (t.path.as_path(), t)
+        })
+        .collect();
     let mut out = Vec::new();
+    let mut to_read: Vec<PathBuf> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for dir in dirs {
         for entry in walkdir::WalkDir::new(dir).follow_links(true).into_iter().flatten() {
@@ -259,30 +271,108 @@ pub fn scan(dirs: &[PathBuf], cache: &[Track], mut progress: impl FnMut(usize)) 
             if !seen.insert(path.to_path_buf()) {
                 continue;
             }
-            let mtime = mtime_of(path);
-            let track = match cached.get(path) {
-                Some(t) if t.mtime == mtime && mtime != 0 => (*t).clone(),
-                _ => read_track(path),
-            };
-            out.push(track);
-            progress(out.len());
+            // walkdir's metadata comes from the directory listing on Windows (no extra stat).
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or_else(|| mtime_of(path));
+            match cached.get(path) {
+                Some(t) if t.mtime == mtime && mtime != 0 => {
+                    out.push((*t).clone());
+                    progress(out.len());
+                }
+                _ => to_read.push(path.to_path_buf()),
+            }
         }
     }
+    let base = out.len();
+    out.extend(read_tracks_parallel(&to_read, |n| progress(base + n)));
     sort_tracks(&mut out);
     out
 }
 
+/// Read tags of many files on up to 8 threads. Order of the result matches `paths`.
+fn read_tracks_parallel(paths: &[PathBuf], mut progress: impl FnMut(usize)) -> Vec<Track> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    if paths.len() < 16 {
+        return paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let t = read_track(p);
+                progress(i + 1);
+                t
+            })
+            .collect();
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
+    let next = AtomicUsize::new(0);
+    let mut slots: Vec<Option<Track>> = vec![None; paths.len()];
+    std::thread::scope(|s| {
+        let (tx, rx) = mpsc::channel::<(usize, Track)>();
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let next = &next;
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(p) = paths.get(i) else { break };
+                    if tx.send((i, read_track(p))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (done, (i, t)) in rx.into_iter().enumerate() {
+            slots[i] = Some(t);
+            progress(done + 1);
+        }
+    });
+    slots.into_iter().flatten().collect()
+}
+
 /// Library order: album artist, album, disc, track number, title.
 pub fn sort_tracks(tracks: &mut [Track]) {
-    tracks.sort_by(|a, b| {
-        a.group_artist()
-            .to_lowercase()
-            .cmp(&b.group_artist().to_lowercase())
-            .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
-            .then_with(|| a.disc_no.unwrap_or(0).cmp(&b.disc_no.unwrap_or(0)))
-            .then_with(|| a.track_no.unwrap_or(u32::MAX).cmp(&b.track_no.unwrap_or(u32::MAX)))
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
+    // Lower-case each key once instead of on every comparison.
+    let mut keyed: Vec<(String, String, u32, u32, String, usize)> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            (
+                t.group_artist().to_lowercase(),
+                t.album.to_lowercase(),
+                t.disc_no.unwrap_or(0),
+                t.track_no.unwrap_or(u32::MAX),
+                t.title.to_lowercase(),
+                i,
+            )
+        })
+        .collect();
+    keyed.sort();
+    let order: Vec<usize> = keyed.into_iter().map(|k| k.5).collect();
+    apply_order(tracks, &order);
+}
+
+/// Reorder `items` in place so that `items[k]` becomes the old `items[order[k]]`.
+fn apply_order<T>(items: &mut [T], order: &[usize]) {
+    let mut pos: Vec<usize> = (0..items.len()).collect(); // where each original item is now
+    let mut at: Vec<usize> = (0..items.len()).collect(); // which original item sits at each slot
+    for (k, &src) in order.iter().enumerate() {
+        let cur = pos[src];
+        if cur != k {
+            items.swap(k, cur);
+            let moved = at[k];
+            at[cur] = moved;
+            pos[moved] = cur;
+            at[k] = src;
+            pos[src] = k;
+        }
+    }
 }
 
 pub fn load_cache(path: &Path) -> Vec<Track> {
@@ -376,7 +466,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("My Song.mp3"), b"not really audio").unwrap();
         std::fs::write(d.path().join("readme.txt"), b"x").unwrap();
-        let tracks = scan(&[d.path().to_path_buf()], &[], |_| {});
+        let tracks = scan(&[d.path().to_path_buf()], &[] as &[Track], |_| {});
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].title, "My Song");
         assert_eq!(tracks[0].artist, "Unknown Artist");
@@ -385,6 +475,38 @@ mod tests {
         cached[0].title = "From Cache".into();
         let again = scan(&[d.path().to_path_buf()], &cached, |_| {});
         assert_eq!(again[0].title, "From Cache");
+    }
+
+    #[test]
+    fn parallel_scan_reads_every_file_once() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..40 {
+            std::fs::write(d.path().join(format!("t{i:02}.mp3")), b"x").unwrap();
+        }
+        let mut last = 0;
+        let tracks = scan(&[d.path().to_path_buf()], &[] as &[Track], |n| last = n);
+        assert_eq!(tracks.len(), 40);
+        assert_eq!(last, 40);
+        let titles: Vec<_> = tracks.iter().map(|t| t.title.as_str()).collect();
+        let mut sorted = titles.clone();
+        sorted.sort();
+        assert_eq!(titles, sorted);
+    }
+
+    #[test]
+    fn sort_tracks_matches_comparison_sort() {
+        let mut t = vec![
+            Track::new("/1", "b", "Y", "A"),
+            Track::new("/2", "a", "x", "B"),
+            Track::new("/3", "C", "X", "a"),
+            Track::new("/4", "a", "X", "a"),
+            Track::new("/5", "z", "y", "A"),
+        ];
+        t[2].track_no = Some(2);
+        t[3].track_no = Some(1);
+        sort_tracks(&mut t);
+        let paths: Vec<_> = t.iter().map(|t| t.path.to_string_lossy().into_owned()).collect();
+        assert_eq!(paths, ["/4", "/3", "/2", "/1", "/5"]);
     }
 
     #[test]

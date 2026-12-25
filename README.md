@@ -32,7 +32,10 @@ Everything runs locally. The app makes no network requests.
 Resonance uses a dark theme only. The accent colour (progress bar, active row, buttons) is taken
 from the album art of the playing song and switches when the song changes. The lyrics page
 has a drifting, blurred glow in the cover's colours and word-by-word feathered highlighting.
-Search sits in a single bar under the tabs and is hidden on the Lyrics and Queue pages. Click the
+The active lyrics line sits on an accent-tinted band, and in word-timed lyrics the word being
+sung pops (lifts and grows slightly, then settles). Library search sits in a bar under the tabs on
+Songs and Albums. The Queue tab has its own search in its header, which filters only the queue;
+drag-and-drop reordering is off while it is in use. Click the
 format badge (for example `FLAC · Hi-Res · 24-bit/48 kHz`) or the info button in the bottom bar to
 see file name, codec, bitrate, sample rate, bit depth, channels, size, tags and the embedded cover.
 
@@ -57,10 +60,22 @@ Qt's SVG plugin (`libqt6svg6` / `qt6-svg`) is needed at run time: all icons are 
 icon that is not bundled. The UI is C++ (`resonance/cpp/`); a Rust `Backend` QObject, built with
 [cxx-qt](https://github.com/KDAB/cxx-qt), owns the player and the shared `resonance-core` /
 `resonance-audio` crates.
-**Windows:** the release zip is built in CI with MSYS2 (Qt 6 + GStreamer) and `windeployqt`.
+**Windows:** built with MSYS2 UCRT64 (Qt 6 + GStreamer). Install MSYS2, then in a UCRT64 shell:
+```sh
+pacman -S --needed zip mingw-w64-ucrt-x86_64-{toolchain,rust,pkgconf,qt6-base,qt6-svg,qt6-tools} \
+  mingw-w64-ucrt-x86_64-{gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad,gst-plugins-ugly,gst-libav} \
+  mingw-w64-ucrt-x86_64-{librsvg,imagemagick}
+bash scripts/msys2-qt-tools.sh   # once: moves moc/rcc/uic next to the Qt DLLs
+QMAKE=/ucrt64/bin/qmake6 cargo build --release -p resonance
+bash scripts/package-windows.sh  # -> dist/Resonance-windows-x86_64.zip (portable)
+```
+For the installer, install Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and run
+`powershell -File scripts\build-installer.ps1` → `dist\Resonance-Setup-x86_64.exe`. It installs per
+user without admin rights to `%LOCALAPPDATA%\Programs\Resonance`, adds a Start Menu shortcut, an
+optional desktop shortcut and optional "Open with" entries, and registers an uninstaller.
 Qt on Windows does not run on the GLib main loop, so the app pumps GLib from a 10 ms timer
 there to receive GStreamer messages. Settings live in `%APPDATA%\resonance`, the library cache in
-`%LOCALAPPDATA%\resonance`.
+`%LOCALAPPDATA%\resonance`. The uninstaller keeps both.
 **Memory and CPU:** list views only keep rows that are on screen. Covers are decoded on two
 worker threads into a 96 MB LRU cache. The 40 ms position timer and the lyrics animation stop
 while paused or when the Lyrics page is not shown. The glow is drawn into a tiny image and
@@ -101,7 +116,7 @@ automatically.
 - Every push to `main` builds the AppImage and updates the `continuous` release automatically. No tag and no version bump is needed.
 - Permanent download link: `https://github.com/<owner>/resonance/releases/latest/download/Resonance-x86_64.AppImage`.
 - Pushing a tag such as `v0.2.0` creates a permanent release for that tag.
-- The Windows zip is attached when its build passes. A failing Windows build never blocks the Linux release.
+- The Windows zip and installer (`Resonance-Setup-x86_64.exe`) are attached when their build passes. A failing Windows build never blocks the Linux release.
 - `fmt`, `clippy` and tests run on every push and turn the run red when they fail, but they do not stop the release.
 - To make them block releases, set the repository variable `STRICT_RELEASE` to `true` (Settings → Secrets and variables → Actions → Variables).
 - Before committing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` (needs the Qt development files) to keep the run green.
@@ -123,7 +138,8 @@ automatically.
 | Ctrl+R | Repeat off → all → one |
 | Ctrl+[ / Ctrl+] | Shift lyrics timing −/+ 0.25 s for this song |
 | Alt+1 … 4 | Songs / Albums / Queue / Lyrics |
-| Ctrl+F | Search |
+| Ctrl+F | Search (on the Queue tab: search the queue) |
+| Esc | Clear the search of the current tab |
 | Ctrl+O | Add music folder |
 | F5 | Rescan library |
 | Delete | Remove the selected song from the queue |

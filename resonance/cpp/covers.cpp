@@ -13,6 +13,10 @@
 namespace {
 constexpr qint64 kBudgetBytes = 96ll * 1024 * 1024;
 constexpr qreal kRadiusRatio = 0.14;
+// A queued cover not requested again within this many requests belongs to a
+// row that scrolled out of view. With ~15–30 visible rows that is several
+// repaints, so fast scrolling through a huge library never builds a backlog.
+constexpr quint64 kStaleAfter = 240;
 
 QString keyFor(const QString &path, int px) { return path + QLatin1Char('|') + QString::number(px); }
 } // namespace
@@ -24,6 +28,7 @@ CoverCache &CoverCache::i() {
 
 CoverCache::CoverCache() : m_cache(int(kBudgetBytes / 1024)) {
     m_pool.setMaxThreadCount(2);
+    m_accentPool.setMaxThreadCount(1);
     m_notify.setSingleShot(true);
     m_notify.setInterval(40);
     connect(&m_notify, &QTimer::timeout, this, &CoverCache::updated);
@@ -32,7 +37,17 @@ CoverCache::CoverCache() : m_cache(int(kBudgetBytes / 1024)) {
 void CoverCache::clear() {
     m_cache.clear();
     m_pending.clear();
+    {
+        QMutexLocker lock(&m_touchMutex);
+        m_touch.clear();
+    }
     ++m_generation;
+}
+
+bool CoverCache::isStale(const QString &key) {
+    QMutexLocker lock(&m_touchMutex);
+    const auto it = m_touch.constFind(key);
+    return it == m_touch.constEnd() || m_serial - *it > kStaleAfter;
 }
 
 QImage CoverCache::decode(const QString &songPath, int px, bool rounded) {
@@ -106,10 +121,27 @@ QPixmap CoverCache::get(const QString &songPath, int size, qreal dpr) {
         // A cached null pixmap means "no cover art": show the placeholder.
         return hit->isNull() ? placeholder(size, dpr) : *hit;
     }
+    {
+        QMutexLocker lock(&m_touchMutex);
+        m_touch.insert(key, ++m_serial);
+    }
     if (!m_pending.contains(key)) {
         m_pending.insert(key);
         const quint64 gen = m_generation;
         m_pool.start(new Task([this, key, songPath, px, gen] {
+            if (isStale(key)) {
+                // Scrolled away before its turn: drop it; it is requested again if it comes back.
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, key, gen] {
+                        if (gen != m_generation) return;
+                        m_pending.remove(key);
+                        QMutexLocker lock(&m_touchMutex);
+                        m_touch.remove(key);
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
             QImage img = decode(songPath, px, true);
             QMetaObject::invokeMethod(
                 this,
@@ -125,6 +157,10 @@ QPixmap CoverCache::get(const QString &songPath, int size, qreal dpr) {
 
 void CoverCache::finished(const QString &key, const QImage &img) {
     m_pending.remove(key);
+    {
+        QMutexLocker lock(&m_touchMutex);
+        m_touch.remove(key);
+    }
     QPixmap *pm = new QPixmap(img.isNull() ? QPixmap() : QPixmap::fromImage(img));
     const int cost = qMax(1, int((img.isNull() ? 64 : img.sizeInBytes()) / 1024));
     m_cache.insert(key, pm, cost);
@@ -132,7 +168,7 @@ void CoverCache::finished(const QString &key, const QImage &img) {
 }
 
 void CoverCache::requestAccent(const QString &songPath) {
-    m_pool.start(new Task([this, songPath] {
+    m_accentPool.start(new Task([this, songPath] {
         QImage img = decode(songPath, 64, false);
         QMetaObject::invokeMethod(
             this, [this, songPath, img] { emit accentPixels(songPath, img); }, Qt::QueuedConnection);

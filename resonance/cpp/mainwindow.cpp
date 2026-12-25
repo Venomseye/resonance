@@ -90,11 +90,23 @@ MainWindow::MainWindow(Backend *b, QWidget *parent) : QMainWindow(parent), m_b(b
     connect(&m_eq, &QTimer::timeout, this, [this] {
         m_eqPhase += 0.09;
         TrackDelegate::setEqPhase(m_eqPhase - std::floor(m_eqPhase));
-        if (m_pages->currentIndex() == 0 || m_pages->currentIndex() == 2) {
-            QListView *v = m_pages->currentIndex() == 0 ? m_songsView : m_queueView;
-            v->viewport()->update();
-        }
+        // Repaint only the playing row's cover, not the whole list.
+        const int page = m_pages->currentIndex();
+        if (page != 0 && page != 2) return;
+        QListView *v = page == 0 ? m_songsView : m_queueView;
+        const int row = page == 0 ? m_songs->nowRow() : m_b->queue_position();
+        if (row < 0) return;
+        const QRect r = v->visualRect(v->model()->index(row, 0));
+        if (r.isValid() && r.intersects(v->viewport()->rect())) v->viewport()->update(SongColumns::compute(r).cover.adjusted(-2, -2, 2, 2));
     });
+
+    // Search runs when typing pauses, not on every key.
+    for (QTimer *t : {&m_searchDebounce, &m_queueSearchDebounce}) {
+        t->setSingleShot(true);
+        t->setInterval(140);
+    }
+    connect(&m_searchDebounce, &QTimer::timeout, this, [this] { m_b->set_search(m_search->text()); });
+    connect(&m_queueSearchDebounce, &QTimer::timeout, this, [this] { m_b->set_queue_search(m_queueSearch->text()); });
 
     m_songs->reload();
     m_albums->reload();
@@ -171,6 +183,7 @@ void MainWindow::buildUi() {
     m_songsView->setModel(m_songs);
     m_songsView->setItemDelegate(new TrackDelegate(TrackDelegate::Songs, this));
     m_songsView->setUniformItemSizes(true);
+    m_songsView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); // rows always fit the width
     m_songsView->setMouseTracking(true);
     m_songsView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_songsView->verticalScrollBar()->setSingleStep(36);
@@ -215,10 +228,21 @@ void MainWindow::buildUi() {
     locate->setToolTip(tr("Scroll to Top"));
     auto *clear = new IconButton(u"user-trash-symbolic"_s, 18, 38, IconButton::Plain, queuePage);
     clear->setToolTip(tr("Clear Queue"));
+    // The Queue tab has its own search; it filters only the queue.
+    m_queueSearch = new QLineEdit(queuePage);
+    m_queueSearch->setObjectName("search");
+    m_queueSearch->setPlaceholderText(tr("Search the queue"));
+    m_queueSearch->setClearButtonEnabled(true);
+    m_queueSearch->addAction(Icons::icon(u"system-search-symbolic"_s, Theme::fg(0.7), 16), QLineEdit::LeadingPosition);
+    m_queueSearch->setMinimumWidth(180);
+    m_queueSearch->setMaximumWidth(320);
+    m_queueSearch->setToolTip(tr("Filter the queue (Ctrl+F). Reordering is off while searching."));
     qhead->addWidget(qt);
     qhead->addSpacing(10);
     qhead->addWidget(m_queueCount);
     qhead->addStretch();
+    qhead->addWidget(m_queueSearch, 1);
+    qhead->addSpacing(6);
     qhead->addWidget(m_queueShuffle);
     qhead->addWidget(locate);
     qhead->addWidget(clear);
@@ -226,6 +250,7 @@ void MainWindow::buildUi() {
     m_queueView->setModel(m_queue);
     m_queueView->setItemDelegate(new TrackDelegate(TrackDelegate::Queue, this));
     m_queueView->setUniformItemSizes(true);
+    m_queueView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_queueView->setMouseTracking(true);
     m_queueView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_queueView->verticalScrollBar()->setSingleStep(36);
@@ -237,8 +262,14 @@ void MainWindow::buildUi() {
     m_queueView->setContextMenuPolicy(Qt::CustomContextMenu);
     m_queueView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_queueView->setFrameShape(QFrame::NoFrame);
+    m_queueNoResults = new QLabel(tr("No songs in the queue match your search."), queuePage);
+    m_queueNoResults->setObjectName("dim");
+    m_queueNoResults->setAlignment(Qt::AlignCenter);
+    m_queueListStack = new QStackedWidget(queuePage);
+    m_queueListStack->addWidget(m_queueView);
+    m_queueListStack->addWidget(m_queueNoResults);
     qpl->addLayout(qhead);
-    qpl->addWidget(m_queueView, 1);
+    qpl->addWidget(m_queueListStack, 1);
     m_queueStack = new QStackedWidget;
     m_queueEmpty = new EmptyState(u"view-list-symbolic"_s, tr("Queue is Empty"), tr("Play a song or an album, or add songs from the library."));
     m_queueStack->addWidget(queuePage);
@@ -257,7 +288,23 @@ void MainWindow::buildUi() {
 
     // --- wiring
     connect(m_tabs, &PillTabs::currentChanged, this, &MainWindow::setPage);
-    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &t) { m_b->set_search(t); });
+    // Clearing applies at once; typing is debounced.
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &t) {
+        if (t.trimmed().isEmpty()) {
+            m_searchDebounce.stop();
+            m_b->set_search(t);
+        } else {
+            m_searchDebounce.start();
+        }
+    });
+    connect(m_queueSearch, &QLineEdit::textChanged, this, [this](const QString &t) {
+        if (t.trimmed().isEmpty()) {
+            m_queueSearchDebounce.stop();
+            m_b->set_queue_search(t);
+        } else {
+            m_queueSearchDebounce.start();
+        }
+    });
     connect(m_menuButton, &QAbstractButton::clicked, this, &MainWindow::showMenu);
     connect(m_songsEmpty->button, &QPushButton::clicked, this, &MainWindow::addFolder);
     connect(m_songsView, &QListView::activated, this, [this](const QModelIndex &i) { m_b->play_song(i.row()); });
@@ -291,6 +338,12 @@ void MainWindow::buildShortcuts() {
     add(QKeySequence(Qt::CTRL | Qt::Key_R), [this] { m_b->cycle_repeat(); });
     add(QKeySequence(Qt::CTRL | Qt::Key_S), [this] { m_b->toggle_shuffle(); });
     add(QKeySequence(Qt::CTRL | Qt::Key_F), [this] {
+        // On the Queue tab, Ctrl+F searches the queue; elsewhere the library.
+        if (m_pages->currentIndex() == 2 && m_b->queue_count() > 0) {
+            m_queueSearch->setFocus();
+            m_queueSearch->selectAll();
+            return;
+        }
         if (m_pages->currentIndex() > 1) m_tabs->setCurrent(0);
         m_search->setFocus();
         m_search->selectAll();
@@ -308,12 +361,14 @@ void MainWindow::keyPressEvent(QKeyEvent *e) {
     switch (e->key()) {
     case Qt::Key_Space: m_b->toggle_play(); return;
     case Qt::Key_M: m_b->toggle_mute(); return;
-    case Qt::Key_Escape:
-        if (m_search->hasFocus() || !m_search->text().isEmpty()) {
-            m_search->clear();
+    case Qt::Key_Escape: {
+        QLineEdit *s = m_pages->currentIndex() == 2 ? m_queueSearch : m_search;
+        if (s->hasFocus() || !s->text().isEmpty()) {
+            s->clear();
             setFocus();
         }
         return;
+    }
     case Qt::Key_Delete:
         if (m_pages->currentIndex() == 2 && m_queueView->currentIndex().isValid()) m_b->queue_remove(m_queueView->currentIndex().row());
         return;
@@ -358,7 +413,7 @@ void MainWindow::connectBackend() {
     connect(m_b, &Backend::library_changed, this, [this] { onLibraryChanged(); }, q);
     connect(m_b, &Backend::queue_changed, this, [this] {
         m_queue->reload();
-        m_queueCount->setText(tr("%n song(s)", "", m_b->queue_count()));
+        updateQueueCount();
         updateEmptyStates();
     }, q);
     connect(m_b, &Backend::track_changed, this, [this] { onTrackChanged(); }, q);
@@ -407,6 +462,7 @@ void MainWindow::connectBackend() {
 }
 
 void MainWindow::onLibraryChanged() {
+    m_songs->setNowRow(m_b->now_song_row());
     m_songs->reload();
     m_albums->reload();
     updateEmptyStates();
@@ -415,13 +471,13 @@ void MainWindow::onLibraryChanged() {
 
 void MainWindow::onTrackChanged() {
     const QString path = m_b->now_path();
-    m_songs->setNowPath(path);
+    m_songs->setNowRow(m_b->now_song_row());
     m_songsView->viewport()->update();
     m_queue->reload();
     m_bar->refreshTrack();
     m_lyricsPage->refresh();
     m_lyricsPage->reload();
-    m_queueCount->setText(tr("%n song(s)", "", m_b->queue_count()));
+    updateQueueCount();
     const QString title = m_b->now_title();
     setWindowTitle(title.isEmpty() ? u"Resonance"_s : u"%1 · %2"_s.arg(title, QString(m_b->now_artist())));
     // Accent from the cover (default accent when there is none).
@@ -449,11 +505,27 @@ void MainWindow::updateEmptyStates() {
     m_queueStack->setCurrentIndex(m_b->queue_count() == 0 ? 1 : 0);
 }
 
+void MainWindow::updateQueueCount() {
+    const int total = m_b->queue_count();
+    if (m_b->queue_searching()) {
+        const int shown = m_b->queue_view_count();
+        m_queueCount->setText(tr("%1 of %n song(s)", "", total).arg(shown));
+        m_queueListStack->setCurrentIndex(shown == 0 && total > 0 ? 1 : 0);
+    } else {
+        m_queueCount->setText(tr("%n song(s)", "", total));
+        m_queueListStack->setCurrentIndex(0);
+    }
+}
+
 void MainWindow::startEqTimer() {
     if (!m_eq.isActive()) m_eq.start();
 }
 
 void MainWindow::m_tabs_setCurrent(int page) { m_tabs->setCurrent(page); }
+
+void MainWindow::typeSearch(const QString &text) {
+    (m_pages->currentIndex() == 2 ? m_queueSearch : m_search)->setText(text);
+}
 
 void MainWindow::setPage(int page) {
     m_pages->setCurrentIndex(page);

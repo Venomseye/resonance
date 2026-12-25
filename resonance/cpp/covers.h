@@ -5,6 +5,7 @@
 #include <QCache>
 #include <QHash>
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QPixmap>
 #include <QSet>
@@ -37,9 +38,18 @@ private:
     static QImage decode(const QString &songPath, int px, bool rounded);
     void finished(const QString &key, const QImage &img);
 
+    /// True when `key` was not asked for in the last kStaleAfter requests
+    /// (its row scrolled away): the worker skips decoding it.
+    bool isStale(const QString &key);
+
     QCache<QString, QPixmap> m_cache;
     QSet<QString> m_pending;
+    // Last request serial per pending key, read by the workers.
+    QMutex m_touchMutex;
+    QHash<QString, quint64> m_touch;
+    quint64 m_serial = 0;
     QThreadPool m_pool;
+    QThreadPool m_accentPool; // never starved by list covers
     QTimer m_notify;
     int m_priority = 0;
     quint64 m_generation = 0;

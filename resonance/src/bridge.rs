@@ -105,9 +105,23 @@ pub mod qobject {
         #[qinvokable]
         fn rescan(self: Pin<&mut Backend>);
 
+        /// Row of the playing song in the Songs list, or -1.
+        #[qinvokable]
+        fn now_song_row(self: &Backend) -> i32;
+
         // ---- queue ----
+        // Row arguments of the queue_* getters and actions are rows of the
+        // Queue list, which only shows matches while the queue is searched.
+        /// Total number of songs in the queue.
         #[qinvokable]
         fn queue_count(self: &Backend) -> i32;
+        /// Number of rows in the Queue list.
+        #[qinvokable]
+        fn queue_view_count(self: &Backend) -> i32;
+        #[qinvokable]
+        fn set_queue_search(self: Pin<&mut Backend>, text: &QString);
+        #[qinvokable]
+        fn queue_searching(self: &Backend) -> bool;
         #[qinvokable]
         fn queue_title(self: &Backend, row: i32) -> QString;
         #[qinvokable]
@@ -279,6 +293,7 @@ pub struct BackendRust {
     core: Core,
     player: Option<Player>,
     play_state: PlayState,
+    rescan_pending: bool,
 }
 
 impl Default for BackendRust {
@@ -287,6 +302,7 @@ impl Default for BackendRust {
             core: Core::new(),
             player: None,
             play_state: PlayState::Stopped,
+            rescan_pending: false,
         }
     }
 }
@@ -339,8 +355,6 @@ impl Backend {
             Err(e) => return q(e),
         }
         self.as_mut().apply_volume();
-        let cache = library::load_cache(&self.c().paths.library_cache);
-        self.as_mut().st().core.set_library(cache);
         if self.c().settings.music_dirs.is_empty()
             && let Some(music) = music_dir()
         {
@@ -348,9 +362,24 @@ impl Backend {
             st.core.settings.music_dirs.push(music);
             st.core.save_settings();
         }
+        // Reading and indexing a large library cache takes a while: do it off
+        // the UI thread so the window appears at once, then rescan.
+        let cache_path = self.c().paths.library_cache.clone();
+        let thread = self.qt_thread();
+        self.as_mut().st().core.scanning = true;
+        self.as_mut().scan_state_changed(true);
+        std::thread::spawn(move || {
+            let index = app::LibraryIndex::build(library::load_cache(&cache_path));
+            let _ = thread.queue(move |b| b.finish_load(index));
+        });
+        QString::default()
+    }
+
+    fn finish_load(mut self: Pin<&mut Self>, index: app::LibraryIndex) {
+        self.as_mut().st().core.set_index(index);
+        self.as_mut().st().core.scanning = false;
         self.as_mut().library_changed();
         self.rescan();
-        QString::default()
     }
 
     pub fn shutdown(mut self: Pin<&mut Self>) {
@@ -524,9 +553,13 @@ impl Backend {
 
     pub fn rescan(mut self: Pin<&mut Self>) {
         if self.c().scanning {
+            // Run again when the current load/scan ends (e.g. a folder was added meanwhile).
+            self.as_mut().st().rescan_pending = true;
             return;
         }
-        let cache: Vec<Track> = self.c().library.iter().map(|t| (**t).clone()).collect();
+        self.as_mut().st().rescan_pending = false;
+        // Arc clones only: the tracks themselves are not copied on the UI thread.
+        let cache: Vec<Arc<Track>> = self.c().library.clone();
         let dirs = self.c().settings.music_dirs.clone();
         let cache_path = self.c().paths.library_cache.clone();
         self.as_mut().st().core.scanning = true;
@@ -534,33 +567,63 @@ impl Backend {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let tracks = library::scan(&dirs, &cache, |_| {});
-            if let Err(e) = library::save_cache(&cache_path, &tracks) {
-                eprintln!("resonance: cannot save library cache: {e}");
-            }
-            let _ = thread.queue(move |b| b.finish_scan(tracks));
+            let changed = cache.len() != tracks.len() || cache.iter().zip(&tracks).any(|(a, b)| **a != *b);
+            // Only rewrite the cache and rebuild the index when something changed.
+            let index = changed.then(|| {
+                if let Err(e) = library::save_cache(&cache_path, &tracks) {
+                    eprintln!("resonance: cannot save library cache: {e}");
+                }
+                app::LibraryIndex::build(tracks)
+            });
+            let _ = thread.queue(move |b| b.finish_scan(index));
         });
     }
 
-    fn finish_scan(mut self: Pin<&mut Self>, tracks: Vec<Track>) {
+    fn finish_scan(mut self: Pin<&mut Self>, index: Option<app::LibraryIndex>) {
         self.as_mut().st().core.scanning = false;
-        let changed = {
-            let lib = &self.c().library;
-            lib.len() != tracks.len() || lib.iter().zip(&tracks).any(|(a, b)| **a != *b)
-        };
-        if changed {
-            self.as_mut().st().core.set_library(tracks);
+        if let Some(index) = index {
+            self.as_mut().st().core.set_index(index);
             self.as_mut().library_changed();
+        }
+        if self.rust().rescan_pending {
+            self.rescan();
+            return;
         }
         self.scan_state_changed(false);
     }
 
     // ---- queue ----------------------------------------------------------
 
+    pub fn now_song_row(&self) -> i32 {
+        self.current()
+            .and_then(|t| self.c().song_row_of(&t.path))
+            .map_or(-1, |r| r as i32)
+    }
+
     pub fn queue_count(&self) -> i32 {
         self.c().queue.len() as i32
     }
+    pub fn queue_view_count(&self) -> i32 {
+        self.c().queue_view_len() as i32
+    }
+    pub fn set_queue_search(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_mut().st().core.set_queue_search(&text.to_string());
+        self.queue_changed();
+    }
+    pub fn queue_searching(&self) -> bool {
+        self.c().queue_searching()
+    }
+    /// Queue position for a row of the Queue list.
+    fn queue_pos(&self, r: i32) -> Option<usize> {
+        row(r).and_then(|r| self.c().queue_row(r))
+    }
     fn queue_at(&self, r: i32) -> Option<&Arc<Track>> {
-        row(r).and_then(|r| self.c().queue.get(r))
+        self.queue_pos(r).and_then(|p| self.c().queue.get(p))
+    }
+    /// Refresh the queue search results, then tell the UI.
+    fn queue_updated(mut self: Pin<&mut Self>) {
+        self.as_mut().st().core.refresh_queue_view();
+        self.queue_changed();
     }
     pub fn queue_title(&self, r: i32) -> QString {
         self.queue_at(r).map(|t| q(&t.title)).unwrap_or_default()
@@ -577,18 +640,22 @@ impl Backend {
         self.queue_at(r).map(|t| t.duration_ms as i64).unwrap_or(0)
     }
     pub fn queue_position(&self) -> i32 {
-        self.c().queue.position().map(|p| p as i32).unwrap_or(-1)
+        self.c()
+            .queue
+            .position()
+            .and_then(|p| self.c().queue_view_row(p))
+            .map_or(-1, |r| r as i32)
     }
 
     pub fn queue_jump(mut self: Pin<&mut Self>, r: i32) {
-        let t = row(r).and_then(|r| self.as_mut().st().core.queue.jump(r));
+        let t = self.queue_pos(r).and_then(|p| self.as_mut().st().core.queue.jump(p));
         if let Some(t) = t {
             self.start_track(t);
         }
     }
 
     pub fn queue_remove(mut self: Pin<&mut Self>, r: i32) {
-        let Some(r) = row(r) else { return };
+        let Some(r) = self.queue_pos(r) else { return };
         let (was_current, next) = {
             let st = self.as_mut().st();
             let was = st.core.queue.remove(r);
@@ -602,22 +669,26 @@ impl Backend {
             }
         }
         self.as_mut().update_next_uri();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.state_changed();
     }
 
     pub fn queue_move(mut self: Pin<&mut Self>, from: i32, to: i32) {
+        // Reordering a filtered list is ambiguous; the UI disables it while searching.
+        if self.c().queue_searching() {
+            return;
+        }
         if let (Some(f), Some(t)) = (row(from), row(to)) {
             self.as_mut().st().core.queue.move_item(f, t);
             self.as_mut().update_next_uri();
-            self.queue_changed();
+            self.queue_updated();
         }
     }
 
     pub fn queue_clear(mut self: Pin<&mut Self>) {
         self.as_mut().st().core.queue.clear();
         self.as_mut().stop();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.as_mut().track_changed();
         self.state_changed();
     }
@@ -629,7 +700,7 @@ impl Backend {
             self.as_mut().start_track(t);
         }
         self.as_mut().update_next_uri();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.as_mut().state_changed();
         self.toast(msg);
     }
@@ -646,7 +717,7 @@ impl Backend {
         if let Some(t) = first {
             self.as_mut().start_track(t);
         }
-        self.queue_changed();
+        self.queue_updated();
     }
 
     fn play_list_shuffled(mut self: Pin<&mut Self>, tracks: Vec<Arc<Track>>) {
@@ -660,7 +731,7 @@ impl Backend {
         if let Some(t) = first {
             self.as_mut().start_track(t);
         }
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.state_changed();
     }
 
@@ -693,7 +764,7 @@ impl Backend {
         self.as_mut().badge_changed();
         self.as_mut().lyrics_changed();
         self.as_mut().state_changed();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
 
         // Lyrics and audio info are read from disk off the UI thread.
         let (lt, it) = (self.c().lyrics_token, self.c().info_token);
@@ -857,7 +928,7 @@ impl Backend {
         c.settings.shuffle = on;
         c.save_settings();
         self.as_mut().update_next_uri();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.state_changed();
     }
 
@@ -872,7 +943,7 @@ impl Backend {
         c.settings.shuffle_mode = mode;
         c.save_settings();
         self.as_mut().update_next_uri();
-        self.as_mut().queue_changed();
+        self.as_mut().queue_updated();
         self.settings_changed();
     }
 
@@ -969,7 +1040,7 @@ impl Backend {
                     self.as_mut().st().core.queue.jump(0);
                     self.as_mut().stop();
                     self.as_mut().track_changed();
-                    self.queue_changed();
+                    self.queue_updated();
                 }
             },
             PlayerEvent::Error(msg) => {

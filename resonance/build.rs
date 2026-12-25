@@ -39,4 +39,14 @@ fn main() {
         })
     };
     b.build();
+
+    // MinGW's GNU ld resolves static archives left to right. cxx-qt emits the Qt
+    // libraries before our generated C++ archive, so Gui/Widgets symbols used by
+    // that archive stay undefined. Linking them again after it fixes the order.
+    // Dependents first: Widgets needs Gui, Gui needs Core.
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        for lib in ["Qt6Widgets", "Qt6Gui", "Qt6Core"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
 }

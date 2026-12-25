@@ -1,8 +1,26 @@
 # Changes in this build
+## Lyrics visuals, queue search, large libraries
+- Lyrics: the active line gets an accent-tinted rounded band that fades in and out with the line. In word-timed lyrics the word being sung pops: it lifts 4 px and grows 7 % with a slight overshoot (170 ms), then settles over about 200 ms after it ends. Glyphs are cached per word at layout time, so the per-frame cost is drawing cached glyph runs. The animation runs at the display refresh rate (up to 144 Hz). The interpolated playback clock is steered toward each 40 ms player sample instead of jumping to it, so the fill no longer jitters. The glow image is reused between frames.
+- Fixed: background-vocal word offsets were not shifted after the text was trimmed, so their fill could be misaligned.
+- Queue tab: its own search field (Ctrl+F on that tab, Esc clears). It filters the queue in the backend; play, remove and the context menu work on the filtered rows. Reordering is disabled while searching. The header shows "N of M songs", and an empty result shows a message.
+- Large libraries (measured with 20,000 tagged files in 2,000 albums):
+  - The library cache is loaded and indexed on a background thread at startup. Swapping the index in on the UI thread takes 0.25 ms; loading and indexing take about 85 ms off-thread.
+  - Rescans pass `Arc`s to the scan thread instead of deep-copying every track on the UI thread. The scan thread also compares the result and rewrites the cache or rebuilds the index only when something changed.
+  - New and changed files are read on up to 8 threads. A cold scan of 20,000 files takes 1.9 s, a rescan with a warm cache 0.4 s.
+  - `sort_tracks` lower-cases each key once instead of on every comparison.
+  - Column sort orders are cached per library: the first sort by a column takes 9 ms, toggling ascending/descending takes 0.03 ms.
+  - Search is debounced (140 ms) and uses precomputed album keys; one keystroke takes about 1 ms. Extending the query filters the current results instead of the whole library.
+  - Cover decoding skips requests for rows that have scrolled away, so fast scrolling cannot build a backlog of decodes. The accent-color decode has its own thread.
+  - The "now playing" bars repaint only the playing row's cover instead of the whole list, and the playing row is found once per track change instead of by a path comparison on every row paint.
+  - A rescan requested during another scan (for example adding a folder while the library loads) now runs afterwards instead of being dropped.
+
 ## 0.1.303: Qt 6 replaces GTK
 - The GTK 4 / libadwaita app (old `resonance` crate) is removed. The Qt 6 Widgets app is now the `resonance` crate and binary, for Linux and Windows. The GTK code stays in git history.
 - New crate `resonance-audio`: `player.rs` and `alac.rs` moved out of the app (they now use `gst::glib`, no GTK dependency). `Player` has `pump_main_context()` for event loops that are not GLib based.
-- Windows: Qt does not use GLib there, so a 10 ms timer pumps the GLib main context (GStreamer bus). Settings and cache use `%APPDATA%` / `%LOCALAPPDATA%`. Verified on Linux with `QT_NO_GLIB=1`; the Windows build itself has not been run.
+- Windows: Qt does not use GLib there, so a 10 ms timer pumps the GLib main context (GStreamer bus). Settings and cache use `%APPDATA%` / `%LOCALAPPDATA%`. Verified on Linux with `QT_NO_GLIB=1`, and on Windows 11 (MSYS2 UCRT64): build, `cargo test --workspace`, and the packaged zip playing a WAV with MSYS2 off `PATH`.
+- Windows fixes: `main.rs` no longer uses `std::os::unix`; `build.rs` re-links Qt6Widgets/Gui/Core after the generated C++ archive (GNU ld order); `scripts/msys2-qt-tools.sh` moves moc/rcc/uic next to the Qt DLLs, because cxx-qt runs them with an empty environment and they die with 0xC0000135 otherwise; `scripts/package-windows.sh` builds the zip (and drops the unloadable `libgstcodec2json.dll`).
+- Windows: release builds use `#![windows_subsystem = "windows"]`, so no console window opens when the app starts. Debug builds still open one for log output.
+- Windows installer: `scripts/windows-installer.iss` (Inno Setup 6) and `scripts/build-installer.ps1` make `dist/Resonance-Setup-x86_64.exe`. Per-user install to `%LOCALAPPDATA%\Programs\Resonance` with no admin rights, a Start Menu shortcut, an optional desktop shortcut, optional "Open with" entries (HKCU) and an uninstaller. Settings and the cache are kept on uninstall. The packaging script now also makes `resonance.ico` from the SVG. CI builds the installer, installs it, runs the app, uninstalls it, and attaches the installer to the release next to the zip. Verified locally: silent install, launch with MSYS2 off `PATH`, then a silent uninstall that removes the folder, shortcuts and registry entries.
 - Packaging: the AppImage script bundles Qt (linuxdeploy-plugin-qt) instead of GTK; the Windows job builds the Qt app with MSYS2 and `windeployqt`; the CI check job installs Qt instead of GTK.
 - `scripts/install.sh` installs the Qt app, `scripts/sample-rss.sh` samples `RssAnon`/`RssFile` of one PID.
 - Not ported yet: plugins, MPRIS, the Preferences / Plugins / Shortcuts windows, the album detail page.

@@ -117,6 +117,10 @@ jobs:
             mingw-w64-ucrt-x86_64-gst-plugins-bad
             mingw-w64-ucrt-x86_64-gst-plugins-ugly
             mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-imagemagick
+      - name: Qt tools next to their DLLs
+        run: bash scripts/msys2-qt-tools.sh
       - name: Build
         env:
           QMAKE: /ucrt64/bin/qmake6
@@ -126,26 +130,42 @@ jobs:
           QMAKE: /ucrt64/bin/qmake6
         run: cargo test --workspace
       - name: Package
+        run: bash scripts/package-windows.sh
+      - name: Smoke test the zip (no MSYS2 on PATH)
+        shell: pwsh
         run: |
-          out=dist/Resonance
-          mkdir -p "$out/bin" "$out/lib"
-          cp target/release/resonance.exe "$out/bin/"
-          # Qt DLLs, platform/style/SVG/image plugins and the Qt translations it needs.
-          windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-            --dir "$out/bin" "$out/bin/resonance.exe"
-          # Everything else resolved from the MSYS2 prefix (GStreamer, glib, ...).
-          ldd target/release/resonance.exe | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/"
-          cp -r /ucrt64/lib/gstreamer-1.0 "$out/lib/"
-          cp /ucrt64/libexec/gstreamer-1.0/gst-plugin-scanner.exe "$out/bin/" || true
-          # Plugin DLLs pull in more libraries; copy those too.
-          for f in "$out"/lib/gstreamer-1.0/*.dll "$out"/bin/*/*.dll; do
-            ldd "$f" 2>/dev/null | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp -n {} "$out/bin/" || true
-          done
-          cd dist && zip -qr Resonance-windows-x86_64.zip Resonance
+          Expand-Archive dist/Resonance-windows-x86_64.zip $env:RUNNER_TEMP/unz
+          $exe = "$env:RUNNER_TEMP/unz/Resonance/bin/resonance.exe"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:APPDATA = "$env:RUNNER_TEMP/appdata"; $env:LOCALAPPDATA = "$env:RUNNER_TEMP/local"
+          $env:RES_QT_SHOT = "$env:RUNNER_TEMP/shot.png"; $env:RES_QT_WAIT = "1500"
+          $p = Start-Process $exe -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "resonance.exe exited with $($p.ExitCode)" }
+          if (-not (Test-Path $env:RES_QT_SHOT)) { throw "no screenshot written" }
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          ./scripts/build-installer.ps1
+      - name: Smoke test the installer (install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist/Resonance-Setup-x86_64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "setup exited with $($setup.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Resonance"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:RES_QT_SHOT = "$env:RUNNER_TEMP/shot-installed.png"; $env:RES_QT_WAIT = "1500"
+          $p = Start-Process "$app\bin\resonance.exe" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "installed resonance.exe exited with $($p.ExitCode)" }
+          if (-not (Test-Path $env:RES_QT_SHOT)) { throw "no screenshot written" }
+          $u = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+          if ($u.ExitCode -ne 0) { throw "uninstall exited with $($u.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: Resonance-Windows
-          path: dist/Resonance-windows-x86_64.zip
+          path: |
+            dist/Resonance-windows-x86_64.zip
+            dist/Resonance-Setup-x86_64.exe
           if-no-files-found: error
   # Linux release: published as soon as the AppImage is built.
   #   push to main  -> the rolling "continuous" release is updated in place
@@ -212,6 +232,7 @@ jobs:
             gh release edit "$tag" --title "$title" --notes-file notes.md --prerelease=false --latest
             # Drop the previous build's Windows zip so it can never be mistaken for this one.
             gh release delete-asset "$tag" Resonance-windows-x86_64.zip --yes 2>/dev/null || true
+            gh release delete-asset "$tag" Resonance-Setup-x86_64.exe --yes 2>/dev/null || true
           else
             gh release create "$tag" --title "$title" --notes-file notes.md --verify-tag --latest
           fi
@@ -237,4 +258,4 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag=continuous; fi
-          gh release upload "$tag" Resonance-windows-x86_64.zip --clobber
+          gh release upload "$tag" Resonance-windows-x86_64.zip Resonance-Setup-x86_64.exe --clobber

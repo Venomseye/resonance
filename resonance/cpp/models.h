@@ -15,11 +15,13 @@ public:
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     void reload();
-    void setNowPath(const QString &p) { m_now = p; }
+    /// Row of the playing song (-1 if it is not in the list).
+    void setNowRow(int r) { m_nowRow = r; }
+    int nowRow() const { return m_nowRow; }
 
 private:
     Backend *m_b;
-    QString m_now;
+    int m_nowRow = -1;
     int m_rows = 0;
 };
 

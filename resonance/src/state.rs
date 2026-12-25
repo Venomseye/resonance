@@ -72,6 +72,42 @@ pub enum LyricsState {
     Missing,
 }
 
+/// Everything derived from the track list. `build` is pure, so it runs on the
+/// scan thread and the UI thread only swaps the result in.
+#[derive(Default)]
+pub struct LibraryIndex {
+    pub library: Vec<Arc<Track>>,
+    pub albums: Vec<Album>,
+    /// Lower-cased search text per library track (same index as `library`).
+    search_keys: Vec<String>,
+    /// Lower-cased "title artist" per album (same index as `albums`).
+    album_keys: Vec<String>,
+}
+
+impl LibraryIndex {
+    pub fn build(tracks: Vec<Track>) -> Self {
+        let library: Vec<Arc<Track>> = tracks.into_iter().map(Arc::new).collect();
+        let albums = library::albums(&library);
+        let search_keys = library.iter().map(|t| t.search_text()).collect();
+        let album_keys = albums
+            .iter()
+            .map(|a| format!("{} {}", a.title, a.artist).to_lowercase())
+            .collect();
+        Self {
+            library,
+            albums,
+            search_keys,
+            album_keys,
+        }
+    }
+}
+
+/// True when every whitespace-separated term of `query` (already lower-case)
+/// occurs in `hay`.
+fn matches_all(terms: &[&str], hay: &str) -> bool {
+    terms.iter().all(|t| hay.contains(t))
+}
+
 pub struct Core {
     pub paths: Paths,
     pub settings: Settings,
@@ -79,6 +115,7 @@ pub struct Core {
     pub albums: Vec<Album>,
     /// Lower-cased search text per library track (same index as `library`).
     search_keys: Vec<String>,
+    album_keys: Vec<String>,
     /// Songs shown in the list: indices into `library`.
     pub songs: Vec<usize>,
     /// Albums shown in the grid: indices into `albums`.
@@ -86,7 +123,13 @@ pub struct Core {
     search: String,
     pub sort_col: Option<i32>,
     pub sort_asc: bool,
+    /// Library indices sorted ascending by each column, built on first use.
+    sort_orders: [Option<Vec<usize>>; 4],
     pub queue: Queue,
+    /// Search text of the Queue tab (lower-case, trimmed).
+    queue_search: String,
+    /// Queue rows (play-order positions) shown while searching the queue.
+    queue_view: Option<Vec<usize>>,
     pub duration_ms: u64,
     pub error_streak: usize,
     pub scanning: bool,
@@ -114,12 +157,16 @@ impl Core {
             library: Vec::new(),
             albums: Vec::new(),
             search_keys: Vec::new(),
+            album_keys: Vec::new(),
             songs: Vec::new(),
             album_view: Vec::new(),
             search: String::new(),
             sort_col: None,
             sort_asc: true,
+            sort_orders: Default::default(),
             queue,
+            queue_search: String::new(),
+            queue_view: None,
             duration_ms: 0,
             error_streak: 0,
             scanning: false,
@@ -136,31 +183,56 @@ impl Core {
 
     // ---- library -------------------------------------------------------
 
+    #[cfg(test)]
     pub fn set_library(&mut self, tracks: Vec<Track>) {
-        self.library = tracks.into_iter().map(Arc::new).collect();
-        self.albums = library::albums(&self.library);
-        self.search_keys = self.library.iter().map(|t| t.search_text().to_lowercase()).collect();
+        self.set_index(LibraryIndex::build(tracks));
+    }
+
+    pub fn set_index(&mut self, index: LibraryIndex) {
+        self.library = index.library;
+        self.albums = index.albums;
+        self.search_keys = index.search_keys;
+        self.album_keys = index.album_keys;
+        self.sort_orders = Default::default();
         self.refresh_views();
     }
 
     pub fn set_search(&mut self, text: &str) {
         let text = text.trim().to_lowercase();
-        if text != self.search {
-            self.search = text;
+        if text == self.search {
+            return;
+        }
+        // Typing more only narrows the results: filter the current views
+        // instead of the whole library.
+        let narrowing = !self.search.is_empty() && text.starts_with(&self.search);
+        self.search = text;
+        if narrowing {
+            let terms: Vec<&str> = self.search.split_whitespace().collect();
+            let keys = &self.search_keys;
+            self.songs.retain(|&i| matches_all(&terms, &keys[i]));
+            let (albums, akeys) = (&self.albums, &self.album_keys);
+            self.album_view.retain(|&a| {
+                matches_all(&terms, &akeys[a]) || albums[a].tracks.iter().any(|&i| matches_all(&terms, &keys[i]))
+            });
+        } else {
             self.refresh_views();
         }
     }
 
-    /// Rebuild the filtered/sorted song and album views.
-    pub fn refresh_views(&mut self) {
-        let terms: Vec<&str> = self.search.split_whitespace().collect();
-        let matches = |hay: &str| terms.iter().all(|t| hay.contains(t));
-        let mut songs: Vec<usize> = (0..self.library.len())
-            .filter(|&i| terms.is_empty() || matches(&self.search_keys[i]))
-            .collect();
-        if let Some(col) = self.sort_col {
-            let lib = &self.library;
-            let key = |i: usize| -> String {
+    /// Library indices in ascending order of `col` (stable, so ties keep library order).
+    fn ensure_sort_order(&mut self, col: i32) {
+        let Some(slot) = usize::try_from(col).ok().filter(|&c| c < 4) else {
+            return;
+        };
+        if self.sort_orders[slot].is_some() {
+            return;
+        }
+        let lib = &self.library;
+        let mut order: Vec<usize> = (0..lib.len()).collect();
+        if col == COL_TIME {
+            order.sort_by_key(|&i| lib[i].duration_ms);
+        } else {
+            order.sort_by_cached_key(|&i| {
                 let t = &lib[i];
                 match col {
                     COL_TITLE => t.title.to_lowercase(),
@@ -168,26 +240,94 @@ impl Core {
                     COL_ALBUM => t.album.to_lowercase(),
                     _ => String::new(),
                 }
-            };
-            if col == COL_TIME {
-                songs.sort_by_key(|&i| lib[i].duration_ms);
-            } else {
-                songs.sort_by_cached_key(|&i| key(i));
-            }
-            if !self.sort_asc {
-                songs.reverse();
-            }
+            });
         }
-        self.songs = songs;
-        self.album_view = (0..self.albums.len())
+        self.sort_orders[slot] = Some(order);
+    }
+
+    /// Rebuild the filtered/sorted song and album views.
+    pub fn refresh_views(&mut self) {
+        if let Some(col) = self.sort_col {
+            self.ensure_sort_order(col);
+        }
+        let terms: Vec<&str> = self.search.split_whitespace().collect();
+        let keys = &self.search_keys;
+        let keep = |i: &usize| terms.is_empty() || matches_all(&terms, &keys[*i]);
+        let order = self
+            .sort_col
+            .and_then(|c| usize::try_from(c).ok())
+            .and_then(|c| self.sort_orders.get(c))
+            .and_then(|o| o.as_ref());
+        self.songs = match order {
+            Some(o) if self.sort_asc => o.iter().copied().filter(keep).collect(),
+            Some(o) => o.iter().rev().copied().filter(keep).collect(),
+            None => (0..self.library.len()).filter(keep).collect(),
+        };
+        let (albums, akeys) = (&self.albums, &self.album_keys);
+        self.album_view = (0..albums.len())
             .filter(|&a| {
-                terms.is_empty() || {
-                    let al = &self.albums[a];
-                    matches(&format!("{} {}", al.title, al.artist).to_lowercase())
-                        || al.tracks.iter().any(|&i| matches(&self.search_keys[i]))
-                }
+                terms.is_empty()
+                    || matches_all(&terms, &akeys[a])
+                    || albums[a].tracks.iter().any(|&i| matches_all(&terms, &keys[i]))
             })
             .collect();
+    }
+
+    /// Row of the track at `path` in the Songs list.
+    pub fn song_row_of(&self, path: &Path) -> Option<usize> {
+        self.songs.iter().position(|&i| self.library[i].path == path)
+    }
+
+    // ---- queue search --------------------------------------------------
+
+    pub fn set_queue_search(&mut self, text: &str) {
+        let text = text.trim().to_lowercase();
+        if text != self.queue_search {
+            self.queue_search = text;
+            self.refresh_queue_view();
+        }
+    }
+
+    pub fn queue_searching(&self) -> bool {
+        self.queue_view.is_some()
+    }
+
+    /// Recompute the filtered queue rows. Call after every queue change.
+    pub fn refresh_queue_view(&mut self) {
+        if self.queue_search.is_empty() {
+            self.queue_view = None;
+            return;
+        }
+        let terms: Vec<&str> = self.queue_search.split_whitespace().collect();
+        self.queue_view = Some(
+            self.queue
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| matches_all(&terms, &t.search_text()))
+                .map(|(i, _)| i)
+                .collect(),
+        );
+    }
+
+    /// Number of rows the Queue list shows.
+    pub fn queue_view_len(&self) -> usize {
+        self.queue_view.as_ref().map_or(self.queue.len(), Vec::len)
+    }
+
+    /// Queue position (play order) of a row of the Queue list.
+    pub fn queue_row(&self, row: usize) -> Option<usize> {
+        match &self.queue_view {
+            Some(v) => v.get(row).copied(),
+            None => (row < self.queue.len()).then_some(row),
+        }
+    }
+
+    /// Row of the queue position `pos` in the Queue list.
+    pub fn queue_view_row(&self, pos: usize) -> Option<usize> {
+        match &self.queue_view {
+            Some(v) => v.binary_search(&pos).ok(),
+            None => Some(pos),
+        }
     }
 
     /// Click on a column header: first ascending, then descending, then library order.
@@ -367,6 +507,54 @@ mod tests {
         assert_eq!(c.song(0).unwrap().title, "Beta");
         c.sort_by(COL_TITLE);
         assert_eq!(c.sort_col, None);
+    }
+
+    #[test]
+    fn narrowing_search_matches_full_search() {
+        let mut c = core_with(&[
+            ("Alpha", "Ann", "One"),
+            ("Alpine", "Bob", "Two"),
+            ("Beta", "Ann", "Alps"),
+            ("Gamma", "Cy", "Three"),
+        ]);
+        c.sort_by(COL_ARTIST);
+        for q in ["a", "al", "alp", "alph", "alp ann"] {
+            c.set_search(q);
+            let narrowed = (c.songs.clone(), c.album_view.clone());
+            c.refresh_views();
+            assert_eq!(narrowed, (c.songs.clone(), c.album_view.clone()), "query {q:?}");
+        }
+        c.set_search("alp");
+        let titles: Vec<_> = (0..c.songs.len()).map(|r| c.song(r).unwrap().title.clone()).collect();
+        assert_eq!(titles, ["Alpha", "Beta", "Alpine"]);
+    }
+
+    #[test]
+    fn descending_sort_reverses_cached_order() {
+        let mut c = core_with(&[("B", "x", "1"), ("A", "y", "2"), ("C", "z", "3")]);
+        c.sort_by(COL_TITLE);
+        c.sort_by(COL_TITLE);
+        let titles: Vec<_> = (0..3).map(|r| c.song(r).unwrap().title.clone()).collect();
+        assert_eq!(titles, ["C", "B", "A"]);
+    }
+
+    #[test]
+    fn queue_search_maps_rows() {
+        let mut c = core_with(&[("Alpha", "Ann", "One"), ("Beta", "Bob", "Two"), ("Alps", "Cy", "Three")]);
+        let all: Vec<_> = c.library.clone();
+        c.queue.set_shuffle(false);
+        c.queue.set_tracks(all, Some(0));
+        assert_eq!(c.queue_view_len(), 3);
+        c.set_queue_search("alp");
+        assert!(c.queue_searching());
+        assert_eq!(c.queue_view_len(), 2);
+        let pos = c.queue_row(1).unwrap();
+        assert_eq!(c.queue.get(pos).unwrap().title, "Alps");
+        assert_eq!(c.queue_view_row(pos), Some(1));
+        assert_eq!(c.queue_view_row(1), None); // "Beta" is filtered out
+        c.set_queue_search("  ");
+        assert!(!c.queue_searching());
+        assert_eq!(c.queue_row(2), Some(2));
     }
 
     #[test]

@@ -41,6 +41,8 @@ public:
     explicit MainWindow(Backend *b, QWidget *parent = nullptr);
     void openPaths(const QStringList &paths);
     void showPage(int page) { m_tabs_setCurrent(page); }
+    /// Type into the search field of the current page (developer screenshot hook).
+    void typeSearch(const QString &text);
 
 protected:
     void closeEvent(QCloseEvent *) override;
@@ -87,8 +89,13 @@ private:
     EmptyState *m_songsEmpty, *m_albumsEmpty, *m_queueEmpty;
     LyricsPanel *m_lyricsPage;
     QLabel *m_queueCount;
+    QLineEdit *m_queueSearch;
+    QLabel *m_queueNoResults;
+    QStackedWidget *m_queueListStack;
     IconButton *m_queueShuffle;
     QTimer m_eq;
+    QTimer m_searchDebounce, m_queueSearchDebounce;
+    void updateQueueCount();
     qreal m_eqPhase = 0;
     QString m_accentFor;
 };
