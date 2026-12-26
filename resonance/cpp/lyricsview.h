@@ -88,6 +88,8 @@ private:
     Flow flowWords(const std::vector<Word> &words, const QFont &f, bool end) const;
     void sync(qreal est, bool snap);
     void retarget(bool snap);
+    /// How far the lyrics may be scrolled by hand from where they rest.
+    void scrollRange(qreal &lo, qreal &hi) const;
     void tick();
     void updateTimer();
     void paintGlow(QPainter &p);
@@ -116,6 +118,7 @@ private:
     // layout and motion
     qreal m_textW = 600, m_base = 40, m_x0 = 36, m_contentH = 0;
     qreal m_est = 0, m_userOff = 0, m_holdUntil = 0, m_pulse = 0;
+    qreal m_scrollTo = 0; // m_userOff glides towards this
     bool m_snap = true, m_moving = false;
     int m_anchor = -1, m_hovered = -1;
     QList<int> m_activeIdx;
