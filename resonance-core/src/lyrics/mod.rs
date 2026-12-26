@@ -481,7 +481,7 @@ fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
         [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
         _ => return String::from_utf8_lossy(bytes),
     };
-    let units: Vec<u16> = rest.chunks_exact(2).map(|c| read([c[0], c[1]])).collect();
+    let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|&c| read(c)).collect();
     String::from_utf16_lossy(&units).into()
 }
 
