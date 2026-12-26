@@ -6,7 +6,7 @@
 
 class Backend;
 
-enum Roles { TitleRole = Qt::UserRole + 1, ArtistRole, AlbumRole, PathRole, DurationRole, PlayingRole, CountRole };
+enum Roles { TitleRole = Qt::UserRole + 1, ArtistRole, AlbumRole, PathRole, DurationRole, PlayingRole, CountRole, PlayedRole };
 
 class SongsModel : public QAbstractListModel {
     Q_OBJECT
@@ -15,13 +15,11 @@ public:
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     void reload();
-    /// Row of the playing song (-1 if it is not in the list).
-    void setNowRow(int r) { m_nowRow = r; }
-    int nowRow() const { return m_nowRow; }
+    void setNowPath(const QString &p) { m_now = p; }
 
 private:
     Backend *m_b;
-    int m_nowRow = -1;
+    QString m_now;
     int m_rows = 0;
 };
 

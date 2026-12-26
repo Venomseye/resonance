@@ -32,7 +32,8 @@ SongColumns SongColumns::compute(const QRect &row) {
 // ------------------------------------------------------------- TrackDelegate
 
 QSize TrackDelegate::sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const {
-    return QSize(o.rect.width(), m_mode == Songs ? SongColumns::kRowHeight : 58);
+    Q_UNUSED(o); // a list row is stretched to the view's width
+    return QSize(100, m_mode == Songs ? SongColumns::kRowHeight : 58);
 }
 
 static void paintEqBars(QPainter *p, const QRect &r, qreal phase) {
@@ -41,27 +42,36 @@ static void paintEqBars(QPainter *p, const QRect &r, qreal phase) {
     p->setBrush(Qt::white);
     const int w = 3, gap = 3, n = 3;
     const int total = n * w + (n - 1) * gap;
-    const int x0 = r.center().x() - total / 2;
+    const QPointF mid = QRectF(r).center();
+    const qreal x0 = mid.x() - total / 2.0;
     for (int i = 0; i < n; ++i) {
         const qreal h = 6 + 12 * (0.5 + 0.5 * qSin((phase + i * 0.31) * 2 * M_PI));
-        p->drawRoundedRect(QRectF(x0 + i * (w + gap), r.center().y() + 9 - h, w, h), 1.5, 1.5);
+        p->drawRoundedRect(QRectF(x0 + i * (w + gap), mid.y() + 9 - h, w, h), 1.5, 1.5);
     }
     p->restore();
 }
 
 void TrackDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &idx) const {
+    const int r = idx.row();
+    if (r == m_to) return;
     p->save();
+    if (m_to >= 0) {
+        // Rows between the two places start one row off and settle.
+        const qreal left = (1 - m_progress) * o.rect.height();
+        if (m_from < m_to && r >= m_from && r < m_to) p->translate(0, left);
+        else if (m_from > m_to && r > m_to && r <= m_from) p->translate(0, -left);
+    }
     p->setRenderHint(QPainter::Antialiasing);
     p->setRenderHint(QPainter::SmoothPixmapTransform);
     const Theme &t = Theme::i();
     const bool playing = idx.data(PlayingRole).toBool();
-    const bool hover = o.state & QStyle::State_MouseOver;
+    const bool hover = !g_keyboardNav && (o.state & QStyle::State_MouseOver);
     const bool selected = o.state & QStyle::State_Selected;
     const QRect rowRect = o.rect.adjusted(12, 1, -12, -1);
 
     QColor bg = Qt::transparent;
-    if (selected) bg = t.accentAlpha(0.2);
-    else if (m_mode == Queue && playing) bg = t.accentAlpha(0.16);
+    if (m_mode == Queue && playing) bg = t.accentAlpha(0.16);
+    else if (selected) bg = Theme::fg(0.11);
     else if (hover) bg = Theme::fg(0.07);
     if (bg.alpha()) {
         p->setPen(Qt::NoPen);
@@ -70,6 +80,8 @@ void TrackDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMod
     }
 
     const SongColumns c = SongColumns::compute(o.rect);
+    const qreal base = m_mode == Queue && idx.data(PlayedRole).toBool() && !hover && !selected ? 0.5 : 1.0;
+    p->setOpacity(base);
     const qreal dpr = p->device()->devicePixelRatioF();
 
     // Cover.
@@ -78,7 +90,7 @@ void TrackDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMod
     if (cover.isNull()) cover = CoverCache::i().placeholder(44, dpr);
     if (playing) p->setOpacity(0.45);
     p->drawPixmap(c.cover, cover);
-    p->setOpacity(1.0);
+    p->setOpacity(base);
     if (playing) {
         paintEqBars(p, c.cover, s_eqPhase);
     } else if (hover) {
@@ -95,7 +107,7 @@ void TrackDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMod
     sub.setPixelSize(13);
     const QFontMetrics tfm(title), sfm(sub);
 
-    const int textRight = m_mode == Songs ? c.title.right() : c.time.left() - 12;
+    const int textRight = m_mode == Songs ? c.title.right() : c.time.left() - 52;
     const int textW = m_mode == Songs ? c.title.width() : textRight - c.title.left();
     const int gap = 3;
     const int blockH = tfm.height() + gap + sfm.height();
@@ -117,7 +129,15 @@ void TrackDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMod
     QFont num = sub;
     p->setFont(num);
     p->setPen(Theme::dim());
-    p->drawText(c.time, Qt::AlignRight | Qt::AlignVCenter, mmss(idx.data(DurationRole).toLongLong()));
+    const QRect time = m_mode == Queue ? c.time.translated(-40, 0) : c.time;
+    p->drawText(time, Qt::AlignRight | Qt::AlignVCenter, mmss(idx.data(DurationRole).toLongLong()));
+    if (m_mode == Queue) {
+        p->setOpacity(1.0);
+        p->setPen(Qt::NoPen);
+        p->setBrush(hover || selected ? t.fg() : Theme::dim());
+        const QPointF mid = QRectF(menuRect(o.rect)).center();
+        for (int i = -1; i <= 1; ++i) p->drawEllipse(mid + QPointF(0, i * 6), 2, 2);
+    }
     p->restore();
 }
 
@@ -137,7 +157,7 @@ void AlbumDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMod
     p->setRenderHint(QPainter::Antialiasing);
     p->setRenderHint(QPainter::SmoothPixmapTransform);
     const Theme &t = Theme::i();
-    const bool hover = o.state & QStyle::State_MouseOver;
+    const bool hover = !g_keyboardNav && (o.state & QStyle::State_MouseOver);
     const bool focus = o.state & QStyle::State_HasFocus;
     const qreal dpr = p->device()->devicePixelRatioF();
 

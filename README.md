@@ -42,14 +42,14 @@ see file name, codec, bitrate, sample rate, bit depth, channels, size, tags and 
 ## Build
 Requirements (Ubuntu 24.04 / Debian names):
 ```sh
-sudo apt install build-essential pkg-config qt6-base-dev libgl-dev libqt6svg6 \
+sudo apt install build-essential pkg-config qt6-base-dev libgl-dev libqt6svg6 qt6-wayland \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad
 # Optional, for more formats (WMA, APE via ffmpeg):
 sudo apt install gstreamer1.0-libav
-# Arch: sudo pacman -S qt6-base qt6-svg gst-plugins-good gst-plugins-bad gst-plugins-ugly
+# Arch: sudo pacman -S qt6-base qt6-svg qt6-wayland gst-plugins-good gst-plugins-bad gst-plugins-ugly
 ```
-Rust 1.88+ (`rustup` recommended). Then:
+Rust 1.96+ (`rustup` recommended). Then:
 ```sh
 cargo run --release              # run from the source tree
 ./scripts/install.sh             # install to ~/.local (binary + desktop entry)
@@ -120,6 +120,9 @@ automatically.
 - `fmt`, `clippy` and tests run on every push and turn the run red when they fail, but they do not stop the release.
 - To make them block releases, set the repository variable `STRICT_RELEASE` to `true` (Settings → Secrets and variables → Actions → Variables).
 - Before committing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` (needs the Qt development files) to keep the run green.
+
+Playlists can be saved from the queue and edited (Ctrl+P), and the last queue is restored at
+start. On Linux, media keys and desktop media widgets work through MPRIS.
 
 ## Lyrics lookup order
 

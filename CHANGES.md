@@ -1,4 +1,12 @@
 # Changes in this build
+## Qt standalone merged in
+- The app now has the standalone Qt interface: its lyrics view and queue search, playlists, queue restore, MPRIS media controls (Linux), ReplayGain, UTF-16 lyrics files. It replaces the earlier lyrics view and queue search.
+- Kept from before: background library loading, parallel scanning, cached sort orders, search debounce, skipping of scrolled-away covers, Windows support, and the ♪ animation for instrumental parts.
+- Fixed: the restored queue no longer replaces songs opened at launch, and quitting during startup no longer erases the saved queue.
+- AppImage: bundles the Qt Wayland plugins, finds GStreamer on any distribution, and fails when essential plugins are missing.
+- Removed unused files: the GTK sources, the old `resonance-qt` copy and the duplicate root `build.yml`.
+- The app ID is `dev.resonance.Player`.
+
 ## Lyrics visuals, queue search, large libraries
 - Lyrics: the active line gets an accent-tinted rounded band that fades in and out with the line. In word-timed lyrics the word being sung pops: it lifts 4 px and grows 7 % with a slight overshoot (170 ms), then settles over about 200 ms after it ends. Glyphs are cached per word at layout time, so the per-frame cost is drawing cached glyph runs. The animation runs at the display refresh rate (up to 144 Hz). The interpolated playback clock is steered toward each 40 ms player sample instead of jumping to it, so the fill no longer jitters. The glow image is reused between frames.
 - Fixed: background-vocal word offsets were not shifted after the text was trimmed, so their fill could be misaligned.
