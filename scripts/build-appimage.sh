@@ -40,7 +40,7 @@ TOOL_LIST=(
 # playback goes through pulsesink (PipeWire provides it) or alsasink.
 GST_PLUGINS=(
   coreelements playback typefindfunctions autodetect
-  audioconvert audioresample audiorate volume spectrum
+  audioconvert audioresample audiorate volume spectrum replaygain
   pulseaudio alsa
   flac mpg123 ogg vorbis opus isomp4 faad wavparse wavpack matroska
   audioparsers id3demux apetag icydemux gio app
@@ -92,7 +92,7 @@ check_deps
 fetch_tools
 
 log "Building release binary"
-cargo build --release -p resonance
+cargo build --release --locked -p resonance
 
 log "Preparing AppDir"
 rm -rf "$WORK"
@@ -101,7 +101,9 @@ install -Dm755 target/release/resonance "$APPDIR/usr/bin/resonance"
 install -Dm644 "data/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "data/icons/hicolor/scalable/apps/$APP_ID.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 
-GST_SYS_DIR="/usr/lib/$(uname -m)-linux-gnu/gstreamer-1.0"
+# Ask the system where GStreamer lives: Debian/Ubuntu, Arch and Fedora differ.
+GST_SYS_DIR="$(pkg-config --variable=pluginsdir gstreamer-1.0)"
+GST_HELPERS="$(pkg-config --variable=pluginscannerdir gstreamer-1.0)"
 for p in "${GST_PLUGINS[@]}"; do
   src="$GST_SYS_DIR/libgst$p.so"
   if [ -f "$src" ]; then
@@ -111,14 +113,38 @@ for p in "${GST_PLUGINS[@]}"; do
   fi
 done
 
+# Without these the app starts but cannot play anything: fail now instead of
+# shipping a broken AppImage.
+for p in coreelements playback typefindfunctions audioconvert audioresample volume autodetect; do
+  if [ ! -f "$WORK/gst-plugins/libgst$p.so" ]; then
+    echo "error: required GStreamer plugin '$p' not found in $GST_SYS_DIR" >&2
+    exit 1
+  fi
+done
+if [ ! -f "$WORK/gst-plugins/libgstpulseaudio.so" ] && [ ! -f "$WORK/gst-plugins/libgstalsa.so" ]; then
+  echo "error: no audio output plugin (pulseaudio or alsa) in $GST_SYS_DIR" >&2
+  exit 1
+fi
+
 export PATH="$TOOLS/bin:$TOOLS:$PATH"
 export APPIMAGE_EXTRACT_AND_RUN=1   # works without FUSE (containers, CI)
 export QMAKE="$(command -v qmake6)"
 export EXTRA_QT_MODULES="svg"
-export EXTRA_QT_PLUGINS="svg;iconengines;imageformats;wayland-shell-integration;wayland-graphics-integration-client"
-export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so"
+export EXTRA_QT_PLUGINS="svg;iconengines;imageformats"
+# The Wayland platform plugin is named differently across Qt versions
+# (libqwayland-generic/-egl before, libqwayland later): take what exists.
+QT_PLUGINS="$("$QMAKE" -query QT_INSTALL_PLUGINS)"
+EXTRA_PLATFORM_PLUGINS=""
+for f in "$QT_PLUGINS"/platforms/libqwayland*.so; do
+  [ -f "$f" ] && EXTRA_PLATFORM_PLUGINS+="$(basename "$f");"
+done
+export EXTRA_PLATFORM_PLUGINS="${EXTRA_PLATFORM_PLUGINS%;}"
+if [ -z "$EXTRA_PLATFORM_PLUGINS" ] || [ ! -d "$QT_PLUGINS/wayland-shell-integration" ]; then
+  echo "error: Qt Wayland support not installed (qt6-wayland)" >&2
+  exit 1
+fi
 export GSTREAMER_PLUGINS_DIR="$WORK/gst-plugins"
-export GSTREAMER_HELPERS_DIR="/usr/lib/$(uname -m)-linux-gnu/gstreamer1.0/gstreamer-1.0"
+export GSTREAMER_HELPERS_DIR="$GST_HELPERS"
 export NO_STRIP=1                   # bundled strip is too old for new ELF sections
 
 log "Bundling libraries (Qt, GStreamer)"
@@ -127,6 +153,17 @@ linuxdeploy-x86_64.AppImage --appdir "$APPDIR" \
   --desktop-file "$APPDIR/usr/share/applications/$APP_ID.desktop" \
   --icon-file "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
   --plugin qt --plugin gstreamer
+
+# linuxdeploy-plugin-qt does not copy these. Without the shell integration Qt
+# cannot open a window on a Wayland desktop: the process starts, nothing shows.
+deps=()
+for d in wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client; do
+  [ -d "$QT_PLUGINS/$d" ] || continue
+  mkdir -p "$APPDIR/usr/plugins/$d"
+  cp "$QT_PLUGINS/$d"/*.so "$APPDIR/usr/plugins/$d/"
+  deps+=(--deploy-deps-only "$APPDIR/usr/plugins/$d")
+done
+linuxdeploy-x86_64.AppImage --appdir "$APPDIR" "${deps[@]}"
 
 # Only used by shell completion; not needed at runtime.
 find "$APPDIR/usr/lib" -name gst-completion-helper -delete

@@ -13,6 +13,7 @@ use resonance_core::library::{self, Track};
 use resonance_core::lyrics::{self, format_time};
 use resonance_core::queue::RepeatMode;
 use resonance_core::shuffle::ShuffleMode;
+use resonance_core::{playlists, session};
 use serde_json::json;
 
 use crate::state::{self as app, Core, LyricsState};
@@ -79,6 +80,8 @@ pub mod qobject {
         fn play_song_next(self: Pin<&mut Backend>, row: i32);
         #[qinvokable]
         fn queue_song(self: Pin<&mut Backend>, row: i32);
+        #[qinvokable]
+        fn play_song_after(self: Pin<&mut Backend>, row: i32);
 
         #[qinvokable]
         fn albums_count(self: &Backend) -> i32;
@@ -95,6 +98,10 @@ pub mod qobject {
         fn play_album(self: Pin<&mut Backend>, row: i32, shuffled: bool);
         #[qinvokable]
         fn queue_album(self: Pin<&mut Backend>, row: i32);
+        #[qinvokable]
+        fn play_album_next(self: Pin<&mut Backend>, row: i32);
+        #[qinvokable]
+        fn play_album_after(self: Pin<&mut Backend>, row: i32);
 
         #[qinvokable]
         fn music_folders(self: &Backend) -> QStringList;
@@ -105,23 +112,10 @@ pub mod qobject {
         #[qinvokable]
         fn rescan(self: Pin<&mut Backend>);
 
-        /// Row of the playing song in the Songs list, or -1.
-        #[qinvokable]
-        fn now_song_row(self: &Backend) -> i32;
-
         // ---- queue ----
-        // Row arguments of the queue_* getters and actions are rows of the
-        // Queue list, which only shows matches while the queue is searched.
         /// Total number of songs in the queue.
         #[qinvokable]
         fn queue_count(self: &Backend) -> i32;
-        /// Number of rows in the Queue list.
-        #[qinvokable]
-        fn queue_view_count(self: &Backend) -> i32;
-        #[qinvokable]
-        fn set_queue_search(self: Pin<&mut Backend>, text: &QString);
-        #[qinvokable]
-        fn queue_searching(self: &Backend) -> bool;
         #[qinvokable]
         fn queue_title(self: &Backend, row: i32) -> QString;
         #[qinvokable]
@@ -141,6 +135,39 @@ pub mod qobject {
         fn queue_move(self: Pin<&mut Backend>, from: i32, to: i32);
         #[qinvokable]
         fn queue_clear(self: Pin<&mut Backend>);
+
+        // ---- playlists ----
+        #[qinvokable]
+        fn playlist_names(self: &Backend) -> QStringList;
+        #[qinvokable]
+        fn album_paths(self: &Backend, row: i32) -> QStringList;
+        #[qinvokable]
+        fn queue_paths(self: Pin<&mut Backend>, paths: &QStringList, how: i32);
+        #[qinvokable]
+        fn add_paths_to_playlist(self: Pin<&mut Backend>, name: &QString, paths: &QStringList);
+        #[qinvokable]
+        fn save_queue_as_playlist(self: Pin<&mut Backend>, name: &QString);
+        #[qinvokable]
+        fn add_to_playlist(self: Pin<&mut Backend>, name: &QString, path: &QString);
+        #[qinvokable]
+        fn play_playlist(self: Pin<&mut Backend>, name: &QString);
+        #[qinvokable]
+        fn queue_playlist(self: Pin<&mut Backend>, name: &QString);
+        #[qinvokable]
+        fn delete_playlist(self: Pin<&mut Backend>, name: &QString);
+        #[qinvokable]
+        fn playlist_paths(self: &Backend, name: &QString) -> QStringList;
+        #[qinvokable]
+        fn playlist_labels(self: &Backend, name: &QString) -> QStringList;
+        #[qinvokable]
+        fn playlist_write(self: Pin<&mut Backend>, name: &QString, paths: &QStringList) -> bool;
+        #[qinvokable]
+        fn rename_playlist(self: Pin<&mut Backend>, from: &QString, to: &QString) -> bool;
+
+        #[qinvokable]
+        fn set_replaygain(self: Pin<&mut Backend>, on: bool);
+        #[qinvokable]
+        fn replaygain(self: &Backend) -> bool;
 
         // ---- transport ----
         #[qinvokable]
@@ -293,7 +320,11 @@ pub struct BackendRust {
     core: Core,
     player: Option<Player>,
     play_state: PlayState,
+    /// Where to seek once a restored song is ready.
+    pending_seek: Option<u64>,
     rescan_pending: bool,
+    /// Set once the library and the saved queue have been loaded.
+    loaded: bool,
 }
 
 impl Default for BackendRust {
@@ -302,7 +333,9 @@ impl Default for BackendRust {
             core: Core::new(),
             player: None,
             play_state: PlayState::Stopped,
+            pending_seek: None,
             rescan_pending: false,
+            loaded: false,
         }
     }
 }
@@ -379,11 +412,28 @@ impl Backend {
         self.as_mut().st().core.set_index(index);
         self.as_mut().st().core.scanning = false;
         self.as_mut().library_changed();
+        if let Some(p) = self.player() {
+            p.set_replaygain(self.c().settings.replaygain);
+        }
+        // Songs opened from the command line while loading take priority.
+        if self.c().queue.is_empty() {
+            self.as_mut().restore_session();
+        }
+        self.as_mut().st().loaded = true;
         self.rescan();
     }
 
     pub fn shutdown(mut self: Pin<&mut Self>) {
         self.c().save_settings();
+        let at = self
+            .rust()
+            .pending_seek
+            .or_else(|| self.player().and_then(|p| p.position_ms()))
+            .unwrap_or(0);
+        // Quitting during startup must not replace the saved queue with an empty one.
+        if self.rust().loaded || !self.c().queue.is_empty() {
+            self.c().save_session(at);
+        }
         if let Some(p) = self.as_mut().st().player.take() {
             p.stop();
         }
@@ -476,6 +526,13 @@ impl Backend {
         }
     }
 
+    pub fn play_song_after(mut self: Pin<&mut Self>, r: i32) {
+        if let Some(t) = self.song_at(r).cloned() {
+            self.as_mut()
+                .queue_edit(|q| q.play_after(vec![t]), "Added to Play After");
+        }
+    }
+
     pub fn queue_song(mut self: Pin<&mut Self>, r: i32) {
         if let Some(t) = self.song_at(r).cloned() {
             self.as_mut().queue_edit(|q| q.append(vec![t]), "Added to the queue");
@@ -514,6 +571,20 @@ impl Backend {
             self.as_mut().play_list_shuffled(tracks);
         } else {
             self.as_mut().play_list(tracks, 0);
+        }
+    }
+    pub fn play_album_next(mut self: Pin<&mut Self>, r: i32) {
+        let tracks = row(r).map(|r| self.c().album_tracks(r)).unwrap_or_default();
+        if !tracks.is_empty() {
+            self.as_mut()
+                .queue_edit(|q| q.play_next(tracks), "Album will play next");
+        }
+    }
+    pub fn play_album_after(mut self: Pin<&mut Self>, r: i32) {
+        let tracks = row(r).map(|r| self.c().album_tracks(r)).unwrap_or_default();
+        if !tracks.is_empty() {
+            self.as_mut()
+                .queue_edit(|q| q.play_after(tracks), "Album added to Play After");
         }
     }
     pub fn queue_album(mut self: Pin<&mut Self>, r: i32) {
@@ -594,36 +665,11 @@ impl Backend {
 
     // ---- queue ----------------------------------------------------------
 
-    pub fn now_song_row(&self) -> i32 {
-        self.current()
-            .and_then(|t| self.c().song_row_of(&t.path))
-            .map_or(-1, |r| r as i32)
-    }
-
     pub fn queue_count(&self) -> i32 {
         self.c().queue.len() as i32
     }
-    pub fn queue_view_count(&self) -> i32 {
-        self.c().queue_view_len() as i32
-    }
-    pub fn set_queue_search(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().st().core.set_queue_search(&text.to_string());
-        self.queue_changed();
-    }
-    pub fn queue_searching(&self) -> bool {
-        self.c().queue_searching()
-    }
-    /// Queue position for a row of the Queue list.
-    fn queue_pos(&self, r: i32) -> Option<usize> {
-        row(r).and_then(|r| self.c().queue_row(r))
-    }
     fn queue_at(&self, r: i32) -> Option<&Arc<Track>> {
-        self.queue_pos(r).and_then(|p| self.c().queue.get(p))
-    }
-    /// Refresh the queue search results, then tell the UI.
-    fn queue_updated(mut self: Pin<&mut Self>) {
-        self.as_mut().st().core.refresh_queue_view();
-        self.queue_changed();
+        row(r).and_then(|r| self.c().queue.get(r))
     }
     pub fn queue_title(&self, r: i32) -> QString {
         self.queue_at(r).map(|t| q(&t.title)).unwrap_or_default()
@@ -640,22 +686,18 @@ impl Backend {
         self.queue_at(r).map(|t| t.duration_ms as i64).unwrap_or(0)
     }
     pub fn queue_position(&self) -> i32 {
-        self.c()
-            .queue
-            .position()
-            .and_then(|p| self.c().queue_view_row(p))
-            .map_or(-1, |r| r as i32)
+        self.c().queue.position().map(|p| p as i32).unwrap_or(-1)
     }
 
     pub fn queue_jump(mut self: Pin<&mut Self>, r: i32) {
-        let t = self.queue_pos(r).and_then(|p| self.as_mut().st().core.queue.jump(p));
+        let t = row(r).and_then(|r| self.as_mut().st().core.queue.jump(r));
         if let Some(t) = t {
             self.start_track(t);
         }
     }
 
     pub fn queue_remove(mut self: Pin<&mut Self>, r: i32) {
-        let Some(r) = self.queue_pos(r) else { return };
+        let Some(r) = row(r) else { return };
         let (was_current, next) = {
             let st = self.as_mut().st();
             let was = st.core.queue.remove(r);
@@ -665,32 +707,55 @@ impl Backend {
             let playing = self.rust().play_state == PlayState::Playing;
             match next {
                 Some(t) if playing => self.as_mut().start_track(t),
-                _ => self.as_mut().stop(),
+                Some(t) => {
+                    // Paused or stopped: show the new current song, don't play it.
+                    self.as_mut().stop();
+                    self.as_mut().track_started(t);
+                }
+                None => {
+                    self.as_mut().stop();
+                    self.as_mut().reset_now_playing();
+                }
             }
         }
         self.as_mut().update_next_uri();
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
         self.state_changed();
     }
 
     pub fn queue_move(mut self: Pin<&mut Self>, from: i32, to: i32) {
-        // Reordering a filtered list is ambiguous; the UI disables it while searching.
-        if self.c().queue_searching() {
-            return;
-        }
         if let (Some(f), Some(t)) = (row(from), row(to)) {
             self.as_mut().st().core.queue.move_item(f, t);
             self.as_mut().update_next_uri();
-            self.queue_updated();
+            self.queue_changed();
         }
     }
 
     pub fn queue_clear(mut self: Pin<&mut Self>) {
         self.as_mut().st().core.queue.clear();
         self.as_mut().stop();
-        self.as_mut().queue_updated();
-        self.as_mut().track_changed();
+        self.as_mut().reset_now_playing();
+        self.as_mut().queue_changed();
         self.state_changed();
+    }
+
+    /// Nothing is current any more: drop its lyrics and badge.
+    fn reset_now_playing(mut self: Pin<&mut Self>) {
+        {
+            let c = &mut self.as_mut().st().core;
+            c.duration_ms = 0;
+            c.badge.clear();
+            c.hires = false;
+            c.lyrics_base = None;
+            c.lyrics_final = None;
+            c.lyrics_source.clear();
+            c.lyrics_state = LyricsState::None;
+            c.lyrics_token += 1;
+            c.info_token += 1;
+        }
+        self.as_mut().track_changed();
+        self.as_mut().badge_changed();
+        self.lyrics_changed();
     }
 
     fn queue_edit(mut self: Pin<&mut Self>, f: impl FnOnce(&mut resonance_core::queue::Queue), msg: &str) {
@@ -700,7 +765,7 @@ impl Backend {
             self.as_mut().start_track(t);
         }
         self.as_mut().update_next_uri();
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
         self.as_mut().state_changed();
         self.toast(msg);
     }
@@ -717,7 +782,7 @@ impl Backend {
         if let Some(t) = first {
             self.as_mut().start_track(t);
         }
-        self.queue_updated();
+        self.queue_changed();
     }
 
     fn play_list_shuffled(mut self: Pin<&mut Self>, tracks: Vec<Arc<Track>>) {
@@ -726,19 +791,199 @@ impl Backend {
             st.core.settings.shuffle = true;
             st.core.queue.set_shuffle(true);
             st.core.queue.set_tracks(tracks, None);
+            st.core.save_settings();
             st.core.queue.current().cloned()
         };
         if let Some(t) = first {
             self.as_mut().start_track(t);
         }
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
         self.state_changed();
+    }
+
+    // ---- resume -----------------------------------------------------------
+
+    /// Bring back the last queue, paused where it was left.
+    fn restore_session(mut self: Pin<&mut Self>) {
+        let Some(s) = session::load(&self.c().paths.session) else {
+            return;
+        };
+        let tracks = self.c().tracks_for(&s.paths);
+        if tracks.is_empty() {
+            return;
+        }
+        // Missing files shift the rows, so find the saved song again.
+        let saved = s.paths.get(s.position);
+        let found = tracks.iter().position(|t| Some(&t.path) == saved);
+        let pos = found.unwrap_or(s.position.min(tracks.len() - 1));
+        self.as_mut().st().core.queue.restore(tracks, pos);
+        let Some(t) = self.c().queue.current().cloned() else {
+            return;
+        };
+        if let Some(p) = self.player() {
+            p.load(&t.uri());
+            p.pause();
+        }
+        self.as_mut().st().pending_seek = (found.is_some() && s.position_ms > 0).then_some(s.position_ms);
+        self.track_started(t);
+    }
+
+    // ---- playlists --------------------------------------------------------
+
+    pub fn playlist_names(&self) -> QStringList {
+        let mut l = QStringList::default();
+        for name in playlists::list(&self.c().paths.playlists) {
+            l.append(q(name));
+        }
+        l
+    }
+
+    pub fn save_queue_as_playlist(self: Pin<&mut Self>, name: &QString) {
+        let songs: Vec<PathBuf> = self.c().queue.iter().map(|t| t.path.clone()).collect();
+        match playlists::save(&self.c().paths.playlists, &name.to_string(), &songs) {
+            Ok(()) => self.toast("Playlist saved"),
+            Err(e) => self.toast(&format!("Can't save the playlist: {e}")),
+        }
+    }
+
+    pub fn add_to_playlist(self: Pin<&mut Self>, name: &QString, path: &QString) {
+        let songs = [PathBuf::from(path.to_string())];
+        match playlists::append(&self.c().paths.playlists, &name.to_string(), &songs) {
+            Ok(()) => self.toast("Added to the playlist"),
+            Err(e) => self.toast(&format!("Can't update the playlist: {e}")),
+        }
+    }
+
+    pub fn album_paths(&self, r: i32) -> QStringList {
+        let tracks = row(r).map(|r| self.c().album_tracks(r)).unwrap_or_default();
+        let mut out = QList::<QString>::default();
+        for t in tracks {
+            out.append(QString::from(&*t.path.to_string_lossy()));
+        }
+        QStringList::from(&out)
+    }
+
+    /// Several songs at once. `how`: 0 play, 1 play next, 2 play after, 3 add to the queue.
+    pub fn queue_paths(mut self: Pin<&mut Self>, paths: &QStringList, how: i32) {
+        let tracks = self.c().tracks_for(&to_paths(paths));
+        if tracks.is_empty() {
+            return;
+        }
+        match how {
+            0 => self.as_mut().play_list(tracks, 0),
+            1 => self.queue_edit(|q| q.play_next(tracks), "Will play next"),
+            2 => self.queue_edit(|q| q.play_after(tracks), "Added to Play After"),
+            _ => self.queue_edit(|q| q.append(tracks), "Added to the queue"),
+        }
+    }
+
+    pub fn add_paths_to_playlist(self: Pin<&mut Self>, name: &QString, paths: &QStringList) {
+        let songs = to_paths(paths);
+        match playlists::append(&self.c().paths.playlists, &name.to_string(), &songs) {
+            Ok(()) => self.toast("Added to the playlist"),
+            Err(e) => self.toast(&format!("Can't update the playlist: {e}")),
+        }
+    }
+
+    fn playlist_files(&self, name: &QString) -> Vec<PathBuf> {
+        playlists::load(&self.c().paths.playlists, &name.to_string()).unwrap_or_default()
+    }
+
+    pub fn playlist_paths(&self, name: &QString) -> QStringList {
+        let mut out = QList::<QString>::default();
+        for p in self.playlist_files(name) {
+            out.append(QString::from(&*p.to_string_lossy()));
+        }
+        QStringList::from(&out)
+    }
+
+    /// One readable line per entry, in the same order as `playlist_paths`.
+    pub fn playlist_labels(&self, name: &QString) -> QStringList {
+        let paths = self.playlist_files(name);
+        let tracks = self.c().tracks_for(&paths);
+        let mut out = QList::<QString>::default();
+        for p in &paths {
+            let label = match tracks.iter().find(|t| &t.path == p) {
+                Some(t) => format!("{}  —  {}", t.title, t.artist),
+                None => format!(
+                    "{}  (file missing)",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            };
+            out.append(QString::from(&*label));
+        }
+        QStringList::from(&out)
+    }
+
+    pub fn playlist_write(self: Pin<&mut Self>, name: &QString, paths: &QStringList) -> bool {
+        let songs = to_paths(paths);
+        let result = playlists::save(&self.c().paths.playlists, &name.to_string(), &songs);
+        if let Err(e) = &result {
+            self.toast(&format!("Can't save the playlist: {e}"));
+        }
+        result.is_ok()
+    }
+
+    pub fn rename_playlist(self: Pin<&mut Self>, from: &QString, to: &QString) -> bool {
+        let dir = &self.c().paths.playlists;
+        let result = playlists::rename(dir, &from.to_string(), &to.to_string());
+        if let Err(e) = &result {
+            self.toast(&format!("Can't rename the playlist: {e}"));
+        }
+        result.is_ok()
+    }
+
+    fn playlist_tracks(&self, name: &QString) -> Vec<Arc<Track>> {
+        playlists::load(&self.c().paths.playlists, &name.to_string())
+            .map(|paths| self.c().tracks_for(&paths))
+            .unwrap_or_default()
+    }
+
+    pub fn play_playlist(self: Pin<&mut Self>, name: &QString) {
+        let tracks = self.playlist_tracks(name);
+        if tracks.is_empty() {
+            self.toast("That playlist has no playable songs");
+        } else if self.c().queue.shuffle() {
+            self.play_list_shuffled(tracks);
+        } else {
+            self.play_list(tracks, 0);
+        }
+    }
+
+    pub fn queue_playlist(self: Pin<&mut Self>, name: &QString) {
+        let tracks = self.playlist_tracks(name);
+        if !tracks.is_empty() {
+            self.queue_edit(|q| q.append(tracks), "Playlist added to the queue");
+        }
+    }
+
+    pub fn delete_playlist(self: Pin<&mut Self>, name: &QString) {
+        if playlists::delete(&self.c().paths.playlists, &name.to_string()).is_ok() {
+            self.toast("Playlist deleted");
+        }
+    }
+
+    pub fn set_replaygain(mut self: Pin<&mut Self>, on: bool) {
+        let c = &mut self.as_mut().st().core;
+        c.settings.replaygain = on;
+        c.save_settings();
+        if let Some(p) = self.player() {
+            p.set_replaygain(on);
+        }
+        self.as_mut().settings_changed();
+        self.toast("Volume levelling changes from the next song you start");
+    }
+
+    pub fn replaygain(&self) -> bool {
+        self.c().settings.replaygain
     }
 
     // ---- transport ------------------------------------------------------
 
     /// Load and play `track` (which must be the queue's current track).
-    fn start_track(self: Pin<&mut Self>, track: Arc<Track>) {
+    fn start_track(mut self: Pin<&mut Self>, track: Arc<Track>) {
+        self.as_mut().st().pending_seek = None;
+        self.c().save_session(0);
         if let Some(p) = self.player() {
             p.load(&track.uri());
             p.play();
@@ -764,7 +1009,7 @@ impl Backend {
         self.as_mut().badge_changed();
         self.as_mut().lyrics_changed();
         self.as_mut().state_changed();
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
 
         // Lyrics and audio info are read from disk off the UI thread.
         let (lt, it) = (self.c().lyrics_token, self.c().info_token);
@@ -857,7 +1102,9 @@ impl Backend {
         if let Some(p) = self.player() {
             p.stop();
         }
-        self.as_mut().st().play_state = PlayState::Stopped;
+        let st = self.as_mut().st();
+        st.play_state = PlayState::Stopped;
+        st.pending_seek = None;
         self.state_changed();
     }
 
@@ -928,7 +1175,7 @@ impl Backend {
         c.settings.shuffle = on;
         c.save_settings();
         self.as_mut().update_next_uri();
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
         self.state_changed();
     }
 
@@ -943,7 +1190,7 @@ impl Backend {
         c.settings.shuffle_mode = mode;
         c.save_settings();
         self.as_mut().update_next_uri();
-        self.as_mut().queue_updated();
+        self.as_mut().queue_changed();
         self.settings_changed();
     }
 
@@ -1018,6 +1265,13 @@ impl Backend {
                 if st == PlayState::Playing {
                     self.as_mut().st().core.error_streak = 0;
                 }
+                // A restored song can only be sought once it is prerolled.
+                if st == PlayState::Paused
+                    && let Some(ms) = self.as_mut().st().pending_seek.take()
+                    && let Some(p) = self.player()
+                {
+                    p.seek(ms);
+                }
                 if changed {
                     self.state_changed();
                 }
@@ -1031,16 +1285,19 @@ impl Backend {
             }
             PlayerEvent::GaplessAdvanced => {
                 if let Some(t) = self.as_mut().st().core.queue.advance(true) {
+                    self.c().save_session(0);
                     self.track_started(t);
                 }
             }
             PlayerEvent::Eos => match self.as_mut().st().core.queue.advance(true) {
                 Some(t) => self.start_track(t),
                 None => {
-                    self.as_mut().st().core.queue.jump(0);
+                    let first = self.as_mut().st().core.queue.jump(0);
                     self.as_mut().stop();
-                    self.as_mut().track_changed();
-                    self.queue_updated();
+                    match first {
+                        Some(t) => self.track_started(t),
+                        None => self.reset_now_playing(),
+                    }
                 }
             },
             PlayerEvent::Error(msg) => {
@@ -1223,4 +1480,11 @@ fn walkdir_audio(dir: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+fn to_paths(list: &QStringList) -> Vec<PathBuf> {
+    QList::<QString>::from(list)
+        .iter()
+        .map(|p| PathBuf::from(p.to_string()))
+        .collect()
 }

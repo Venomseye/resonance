@@ -1,10 +1,12 @@
 // Entry point of the Qt frontend: called from Rust's `main`.
 #include "covers.h"
+#include "dialogs.h"
 #include "mainwindow.h"
 #include "theme.h"
 
 #include <QAbstractEventDispatcher>
 #include <QApplication>
+#include <QFont>
 #include <QIcon>
 #include <QLabel>
 #include <QMessageBox>
@@ -14,7 +16,7 @@
 #include "resonance/src/bridge.cxxqt.h"
 
 static void applyDarkPalette(QApplication &app) {
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setStyle(new PlainStyle(QStyleFactory::create(QStringLiteral("Fusion"))));
     QPalette p;
     const QColor bg = Theme::window(), fg = Theme::fg();
     p.setColor(QPalette::Window, bg);
@@ -41,6 +43,14 @@ extern "C" int resonance_run(int argc, char **argv) {
     QApplication::setDesktopFileName(QStringLiteral("dev.resonance.Player"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dev.resonance.Player.svg")));
     applyDarkPalette(app);
+    // Name CJK fallbacks so Japanese, Korean and Chinese text has a known font.
+    QFont font = app.font();
+    QStringList families = font.families();
+    if (families.isEmpty()) families << font.family();
+    families << QStringLiteral("Noto Sans CJK JP") << QStringLiteral("Noto Sans CJK KR")
+             << QStringLiteral("Noto Sans CJK SC");
+    font.setFamilies(families);
+    app.setFont(font);
     app.setStyleSheet(Theme::i().styleSheet());
 
     // GStreamer reports through the GLib main context. Qt drives it itself on

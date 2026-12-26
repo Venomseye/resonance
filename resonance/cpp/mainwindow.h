@@ -2,9 +2,13 @@
 #pragma once
 #include <QMainWindow>
 #include <QSet>
+#include <QElapsedTimer>
 #include <QTimer>
 
 class Backend;
+class TrackDelegate;
+class QVariantAnimation;
+class QMenu;
 class PillTabs;
 class QStackedWidget;
 class QLineEdit;
@@ -40,13 +44,14 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(Backend *b, QWidget *parent = nullptr);
     void openPaths(const QStringList &paths);
-    void showPage(int page) { m_tabs_setCurrent(page); }
-    /// Type into the search field of the current page (developer screenshot hook).
+    /// Developer hook (RES_QT_SEARCH): type into the current page's search field.
     void typeSearch(const QString &text);
+    void showPage(int page) { m_tabs_setCurrent(page); }
 
 protected:
     void closeEvent(QCloseEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
     void resizeEvent(QResizeEvent *) override;
@@ -57,20 +62,47 @@ private:
     void buildShortcuts();
     void connectBackend();
     void setPage(int page);
+    /// Full-screen lyrics: no tabs, no player bar.
+    void setImmersive(bool on);
     void onTrackChanged();
     void onLibraryChanged();
     void updateEmptyStates();
+    void addPlaylistSubmenu(QMenu &menu, const QStringList &paths);
+    QStringList selectedPaths(const QListView *view) const;
+    void removeSelectedFromQueue();
+    void setKeyboardNav(bool on);
+    QPoint m_navPointer;
+    void addPlaylistsMenu(QMenu &menu);
+    QString askPlaylistName();
+    /// Reload the queue without losing the scroll position or selected song.
+    void refreshQueue();
+    /// Move a queue row and show it travelling to its new place.
+    void moveQueueRow(int from, int to);
+    void startSlide();
+    void stopSlide();
+    void showPlayingInQueue();
     void showInfo();
     void showFolders();
     void addFolder();
     void showMenu();
     void songContextMenu(const QPoint &pos);
+    void showPreferences();
+    void showShortcuts();
+    void showPlaylists();
+    void applyQueueFilter();
+    QLineEdit *m_queueFilter = nullptr;
     void queueContextMenu(const QPoint &pos);
     void albumContextMenu(const QPoint &pos);
     void startEqTimer();
 
     Backend *m_b;
     PillTabs *m_tabs;
+    QWidget *m_head = nullptr;
+    bool m_immersive = false;
+    void showCursorNow();
+    QTimer m_cursorTimer;
+    QPoint m_cursorAt;
+    bool m_cursorHidden = false;
     QStackedWidget *m_pages;
     QLineEdit *m_search;
     QLabel *m_scanLabel;
@@ -89,13 +121,15 @@ private:
     EmptyState *m_songsEmpty, *m_albumsEmpty, *m_queueEmpty;
     LyricsPanel *m_lyricsPage;
     QLabel *m_queueCount;
-    QLineEdit *m_queueSearch;
-    QLabel *m_queueNoResults;
-    QStackedWidget *m_queueListStack;
     IconButton *m_queueShuffle;
     QTimer m_eq;
-    QTimer m_searchDebounce, m_queueSearchDebounce;
-    void updateQueueCount();
+    QTimer m_searchDebounce;
+    QElapsedTimer m_eqClock;
     qreal m_eqPhase = 0;
     QString m_accentFor;
+    bool m_lastShuffle = false;
+    TrackDelegate *m_queueDelegate = nullptr;
+    QLabel *m_ghost = nullptr; // picture of the row being moved
+    QVariantAnimation *m_slide = nullptr;
+    int m_slideFrom = -1, m_slideTo = -1;
 };

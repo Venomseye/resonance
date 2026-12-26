@@ -1,5 +1,6 @@
 //! Qt-independent application state: library views, queue, settings and
 //! lyrics. Everything here is plain Rust so it can be unit tested without Qt.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use resonance_core::library::{self, Album, Track};
 use resonance_core::lyrics::{self, Lyrics, LyricsFormat};
 use resonance_core::palette::{self, Palette};
 use resonance_core::queue::Queue;
+use resonance_core::session::{self, Session};
 use resonance_core::settings::Settings;
 use serde_json::{Value, json};
 
@@ -19,6 +21,8 @@ pub const COL_TIME: i32 = 3;
 pub struct Paths {
     pub settings: PathBuf,
     pub library_cache: PathBuf,
+    pub session: PathBuf,
+    pub playlists: PathBuf,
 }
 
 /// Config and cache directories. Linux/macOS follow XDG (`$XDG_CONFIG_HOME`,
@@ -58,6 +62,8 @@ impl Paths {
         let cache = base_dir(Base::Cache).join("resonance");
         Self {
             settings: config.join("settings.json"),
+            session: config.join("qt-session.json"),
+            playlists: config.join("playlists"),
             library_cache: cache.join("library.json"),
         }
     }
@@ -126,10 +132,6 @@ pub struct Core {
     /// Library indices sorted ascending by each column, built on first use.
     sort_orders: [Option<Vec<usize>>; 4],
     pub queue: Queue,
-    /// Search text of the Queue tab (lower-case, trimmed).
-    queue_search: String,
-    /// Queue rows (play-order positions) shown while searching the queue.
-    queue_view: Option<Vec<usize>>,
     pub duration_ms: u64,
     pub error_streak: usize,
     pub scanning: bool,
@@ -165,8 +167,6 @@ impl Core {
             sort_asc: true,
             sort_orders: Default::default(),
             queue,
-            queue_search: String::new(),
-            queue_view: None,
             duration_ms: 0,
             error_streak: 0,
             scanning: false,
@@ -273,63 +273,6 @@ impl Core {
             .collect();
     }
 
-    /// Row of the track at `path` in the Songs list.
-    pub fn song_row_of(&self, path: &Path) -> Option<usize> {
-        self.songs.iter().position(|&i| self.library[i].path == path)
-    }
-
-    // ---- queue search --------------------------------------------------
-
-    pub fn set_queue_search(&mut self, text: &str) {
-        let text = text.trim().to_lowercase();
-        if text != self.queue_search {
-            self.queue_search = text;
-            self.refresh_queue_view();
-        }
-    }
-
-    pub fn queue_searching(&self) -> bool {
-        self.queue_view.is_some()
-    }
-
-    /// Recompute the filtered queue rows. Call after every queue change.
-    pub fn refresh_queue_view(&mut self) {
-        if self.queue_search.is_empty() {
-            self.queue_view = None;
-            return;
-        }
-        let terms: Vec<&str> = self.queue_search.split_whitespace().collect();
-        self.queue_view = Some(
-            self.queue
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| matches_all(&terms, &t.search_text()))
-                .map(|(i, _)| i)
-                .collect(),
-        );
-    }
-
-    /// Number of rows the Queue list shows.
-    pub fn queue_view_len(&self) -> usize {
-        self.queue_view.as_ref().map_or(self.queue.len(), Vec::len)
-    }
-
-    /// Queue position (play order) of a row of the Queue list.
-    pub fn queue_row(&self, row: usize) -> Option<usize> {
-        match &self.queue_view {
-            Some(v) => v.get(row).copied(),
-            None => (row < self.queue.len()).then_some(row),
-        }
-    }
-
-    /// Row of the queue position `pos` in the Queue list.
-    pub fn queue_view_row(&self, pos: usize) -> Option<usize> {
-        match &self.queue_view {
-            Some(v) => v.binary_search(&pos).ok(),
-            None => Some(pos),
-        }
-    }
-
     /// Click on a column header: first ascending, then descending, then library order.
     pub fn sort_by(&mut self, col: i32) {
         match self.sort_col {
@@ -352,6 +295,37 @@ impl Core {
             .get(row)
             .map(|&a| self.albums[a].tracks.iter().map(|&i| self.library[i].clone()).collect())
             .unwrap_or_default()
+    }
+
+    // ---- resume and playlists -------------------------------------------
+
+    pub fn save_session(&self, position_ms: u64) {
+        let session = Session {
+            paths: self
+                .queue
+                .iter()
+                .map(|t| t.path.clone())
+                .filter(|p| p.to_str().is_some())
+                .collect(),
+            position: self.queue.position().unwrap_or(0),
+            position_ms,
+        };
+        if let Err(e) = session::save(&self.paths.session, &session) {
+            eprintln!("resonance: cannot save the queue: {e}");
+        }
+    }
+
+    /// Tracks for saved paths; files that no longer exist are left out.
+    pub fn tracks_for(&self, paths: &[PathBuf]) -> Vec<Arc<Track>> {
+        let known: HashMap<&Path, &Arc<Track>> = self.library.iter().map(|t| (t.path.as_path(), t)).collect();
+        paths
+            .iter()
+            .filter(|p| p.is_file())
+            .map(|p| match known.get(p.as_path()) {
+                Some(&t) => t.clone(),
+                None => Arc::new(library::read_track(p)),
+            })
+            .collect()
     }
 
     // ---- settings ------------------------------------------------------
@@ -536,25 +510,6 @@ mod tests {
         c.sort_by(COL_TITLE);
         let titles: Vec<_> = (0..3).map(|r| c.song(r).unwrap().title.clone()).collect();
         assert_eq!(titles, ["C", "B", "A"]);
-    }
-
-    #[test]
-    fn queue_search_maps_rows() {
-        let mut c = core_with(&[("Alpha", "Ann", "One"), ("Beta", "Bob", "Two"), ("Alps", "Cy", "Three")]);
-        let all: Vec<_> = c.library.clone();
-        c.queue.set_shuffle(false);
-        c.queue.set_tracks(all, Some(0));
-        assert_eq!(c.queue_view_len(), 3);
-        c.set_queue_search("alp");
-        assert!(c.queue_searching());
-        assert_eq!(c.queue_view_len(), 2);
-        let pos = c.queue_row(1).unwrap();
-        assert_eq!(c.queue.get(pos).unwrap().title, "Alps");
-        assert_eq!(c.queue_view_row(pos), Some(1));
-        assert_eq!(c.queue_view_row(1), None); // "Beta" is filtered out
-        c.set_queue_search("  ");
-        assert!(!c.queue_searching());
-        assert_eq!(c.queue_row(2), Some(2));
     }
 
     #[test]

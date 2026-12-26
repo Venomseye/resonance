@@ -3,7 +3,6 @@
 #pragma once
 #include <QColor>
 #include <QElapsedTimer>
-#include <QGlyphRun>
 #include <QImage>
 #include <QTextLayout>
 #include <QTimer>
@@ -20,6 +19,9 @@ public:
 
     /// Re-read lyrics from the backend (after a track or offset change).
     void reload();
+    bool hasLyrics() const { return !m_lines.empty(); }
+    bool hasTranslation() const;
+    bool hasRomanization() const;
     /// Playback position in ms from the backend, sampled by the player bar.
     void setPosition(qint64 ms, bool playing);
     /// True while the page is on screen; animation only runs then.
@@ -27,9 +29,13 @@ public:
     void setDisplay(bool translation, bool romanization);
     /// Reserve space on the left (the cover panel sits there).
     void setInset(int px);
+    /// Left edge of the panel + lyrics block, so the panel can sit there.
+    // (the panel's own 40 px margin is why 40 is subtracted as well).
+    int blockLeft() const { return m_inset > 0 ? qRound(m_x0) - m_inset - 40 : 0; }
 
 signals:
     void seekRequested(qint64 ms);
+    void reloaded();
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -40,45 +46,61 @@ protected:
     void wheelEvent(QWheelEvent *) override;
 
 private:
-    /// Glyphs of one word on one visual line, cached at layout time so the
-    /// word can be drawn (and popped) on its own without re-shaping text.
-    struct Seg {
-        int line = 0;           // visual line index in the layout
-        QList<QGlyphRun> runs;  // positions relative to the layout origin
-        QRectF box;             // union of the runs' bounding rects
+    // Same motion curve as the GTK view: a cubic Hermite that keeps its speed
+    // when retargeted and lands softly.
+    struct Tween {
+        qreal from = 0, to = 0, v0 = 0, t0 = 0, dur = 0;
+        qreal get(qreal now) const;
+        void go(qreal target, qreal now, qreal delay, qreal duration);
+        bool moving(qreal now) const { return dur > 0 && now < t0 + dur; }
     };
     struct Word {
         qint64 start, end;
-        int from, len; // UTF-16 offsets into the layout text
-        std::vector<Seg> segs;
+        QString text;
+    };
+    struct Box {
+        QString text;
+        qint64 start, end;
+        qreal x, y, w;
+        QImage glow;
+    };
+    struct Flow {
+        std::vector<Box> boxes;
+        qreal h = 0, trail = 0, w = 0; // w: widest row
     };
     struct Line {
         qint64 start = 0, end = 0;
         bool alignEnd = false, instrumental = false;
-        QString text, bgText, translation, romanization;
+        QString text, translation, romanization;
         std::vector<Word> words, bgWords;
-        std::unique_ptr<QTextLayout> main, bg, tr, ro;
-        qreal y = 0, h = 0;
-        QRectF textBox; // ink area of all layouts, relative to (left edge, line top)
-        qreal lit = 0;  // 0 = idle, 1 = active (smoothed)
+        Flow main, bg;
+        std::unique_ptr<QTextLayout> plain, ro, tr;
+        qreal bgY = 0, roY = 0, trY = 0, h = 40, trail = 0, w = 0;
+        Tween y, scale, alpha, blur, focus, hm;
+        qreal hover = 0;
+        QRectF rect; // last drawn area, for hit testing
+        QImage soft; // cached blurred copy
+        int softKey = -1;
     };
 
     void layoutLines();
-    void layoutOne(Line &l, qreal width);
-    static void cacheGlyphs(QTextLayout &lay, std::vector<Word> &words);
+    void layoutOne(Line &l);
+    Flow flowWords(const std::vector<Word> &words, const QFont &f, bool end) const;
+    void sync(qreal est, bool snap);
+    void retarget(bool snap);
+    /// How far the lyrics may be scrolled by hand from where they rest.
+    void scrollRange(qreal &lo, qreal &hi) const;
     void tick();
     void updateTimer();
     void paintGlow(QPainter &p);
+    void paintFrame();
     void paintStatus(QPainter &p);
-    void paintLine(QPainter &p, Line &l, qreal top, int index);
-    void paintBand(QPainter &p, const Line &l, qreal top);
-    void drawLayout(QPainter &p, QTextLayout &lay, const std::vector<Word> &words, const QPointF &origin, bool sung,
-                    QColor base, qreal lit, qint64 pos);
+    void paintLine(QPainter &p, Line &l, int index);
+    void paintContent(QPainter &p, Line &l, qreal focus);
+    void paintFlow(QPainter &p, Flow &flow, qreal y0, const QFont &f, qreal focus, qreal mult);
+    qreal now() const { return m_clock.elapsed() / 1000.0; }
     qint64 position() const;
     int lineAt(const QPointF &pos) const;
-    qreal anchorY() const { return height() * 0.36; }
-    qreal leftEdge() const { return 56 + m_inset; }
-    qreal contentWidth() const { return qMax<qreal>(120, width() - leftEdge() - 56); }
     int m_inset = 0;
 
     Backend *m_b;
@@ -93,19 +115,23 @@ private:
     bool m_playing = false;
     QElapsedTimer m_posClock;
 
-    // scrolling
-    qreal m_scroll = 0, m_target = 0, m_total = 0;
-    QElapsedTimer m_manualClock;
-    bool m_manual = false;
+    // layout and motion
+    qreal m_textW = 600, m_base = 40, m_x0 = 36, m_contentH = 0;
+    qreal m_est = 0, m_userOff = 0, m_holdUntil = 0, m_pulse = 0;
+    qreal m_scrollTo = 0; // m_userOff glides towards this
+    bool m_snap = true, m_moving = false;
+    int m_anchor = -1, m_hovered = -1;
     QList<int> m_activeIdx;
 
     // animation
     QTimer m_timer;
-    QElapsedTimer m_frameClock;
-    qreal m_time = 0;
+    QElapsedTimer m_clock, m_frameClock;
+    qreal m_time = 0, m_nextFrame = 0;
     bool m_visible = false;
     QList<QColor> m_glow;
-    QImage m_glowImg; // reused every frame
     int m_pressLine = -1;
     QPointF m_pressPos;
+
+protected:
+    void leaveEvent(QEvent *) override;
 };

@@ -13,9 +13,11 @@
 namespace {
 constexpr qint64 kBudgetBytes = 96ll * 1024 * 1024;
 constexpr qreal kRadiusRatio = 0.14;
+constexpr qreal kMaxRadius = 18; // same as the box behind the sung lyric
+qreal cornerRadius(int px, qreal dpr) { return qMin(px * kRadiusRatio, kMaxRadius * dpr); }
+
 // A queued cover not requested again within this many requests belongs to a
-// row that scrolled out of view. With ~15–30 visible rows that is several
-// repaints, so fast scrolling through a huge library never builds a backlog.
+// row that scrolled out of view, so fast scrolling never builds a backlog.
 constexpr quint64 kStaleAfter = 240;
 
 QString keyFor(const QString &path, int px) { return path + QLatin1Char('|') + QString::number(px); }
@@ -50,7 +52,7 @@ bool CoverCache::isStale(const QString &key) {
     return it == m_touch.constEnd() || m_serial - *it > kStaleAfter;
 }
 
-QImage CoverCache::decode(const QString &songPath, int px, bool rounded) {
+QImage CoverCache::decode(const QString &songPath, int px, bool rounded, qreal dpr) {
     const ::QByteArray raw = resonanceCoverBytes(songPath);
     if (raw.isEmpty()) return {};
     QBuffer buf;
@@ -78,7 +80,7 @@ QImage CoverCache::decode(const QString &songPath, int px, bool rounded) {
     QPainter p(&out);
     p.setRenderHint(QPainter::Antialiasing);
     QPainterPath clip;
-    clip.addRoundedRect(QRectF(0, 0, px, px), px * kRadiusRatio, px * kRadiusRatio);
+    clip.addRoundedRect(QRectF(0, 0, px, px), cornerRadius(px, dpr), cornerRadius(px, dpr));
     p.setClipPath(clip);
     p.drawImage(0, 0, img);
     return out;
@@ -103,7 +105,7 @@ QPixmap CoverCache::placeholder(int size, qreal dpr) {
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(Qt::NoPen);
     p.setBrush(Theme::fg(0.08));
-    p.drawRoundedRect(QRectF(0, 0, px, px), px * kRadiusRatio, px * kRadiusRatio);
+    p.drawRoundedRect(QRectF(0, 0, px, px), cornerRadius(px, dpr), cornerRadius(px, dpr));
     const int icon = qRound(size * 0.42);
     p.drawPixmap(QPointF((px - icon * dpr) / 2, (px - icon * dpr) / 2),
                  Icons::pixmap(QStringLiteral("audio-x-generic-symbolic"), Theme::fg(0.45), icon, dpr));
@@ -128,9 +130,9 @@ QPixmap CoverCache::get(const QString &songPath, int size, qreal dpr) {
     if (!m_pending.contains(key)) {
         m_pending.insert(key);
         const quint64 gen = m_generation;
-        m_pool.start(new Task([this, key, songPath, px, gen] {
+        m_pool.start(new Task([this, key, songPath, px, dpr, gen] {
             if (isStale(key)) {
-                // Scrolled away before its turn: drop it; it is requested again if it comes back.
+                // Scrolled away before its turn: it is requested again if it comes back.
                 QMetaObject::invokeMethod(
                     this,
                     [this, key, gen] {
@@ -142,7 +144,7 @@ QPixmap CoverCache::get(const QString &songPath, int size, qreal dpr) {
                     Qt::QueuedConnection);
                 return;
             }
-            QImage img = decode(songPath, px, true);
+            QImage img = decode(songPath, px, true, dpr);
             QMetaObject::invokeMethod(
                 this,
                 [this, key, img, gen] {
@@ -172,6 +174,5 @@ void CoverCache::requestAccent(const QString &songPath) {
         QImage img = decode(songPath, 64, false);
         QMetaObject::invokeMethod(
             this, [this, songPath, img] { emit accentPixels(songPath, img); }, Qt::QueuedConnection);
-    }),
-                 ++m_priority);
+    }));
 }

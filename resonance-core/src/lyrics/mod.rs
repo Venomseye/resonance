@@ -472,6 +472,40 @@ pub fn sidecar_candidates(audio: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Lyrics files are UTF-8, or UTF-16 with a byte-order mark (common for
+/// Japanese and Korean files saved on Windows).
+fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    type ReadUnit = fn([u8; 2]) -> u16;
+    let (rest, read): (&[u8], ReadUnit) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => return String::from_utf8_lossy(bytes),
+    };
+    let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|&c| read(c)).collect();
+    String::from_utf16_lossy(&units).into()
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::decode_text;
+
+    #[test]
+    fn reads_utf8_and_utf16() {
+        let text = "[00:01.00]こんにちは 안녕";
+        let le: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be: Vec<u8> = [0xFE, 0xFF]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(decode_text(text.as_bytes()), text);
+        assert_eq!(decode_text(&le), text);
+        assert_eq!(decode_text(&be), text);
+    }
+}
+
 /// Load the first sidecar lyrics file that exists and parses.
 pub fn load_sidecar(audio: &Path) -> Option<(Lyrics, PathBuf)> {
     for path in sidecar_candidates(audio) {
@@ -479,7 +513,7 @@ pub fn load_sidecar(audio: &Path) -> Option<(Lyrics, PathBuf)> {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else { continue };
-        let text = String::from_utf8_lossy(&bytes);
+        let text = decode_text(&bytes);
         let hint = path
             .extension()
             .and_then(|e| e.to_str())
