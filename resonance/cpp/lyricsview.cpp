@@ -133,7 +133,7 @@ void LyricsView::reload() {
     m_lines.clear();
     m_synced = false;
     m_activeIdx.clear();
-    m_userOff = 0;
+    m_userOff = m_scrollTo = 0;
     m_hovered = m_anchor = m_pressLine = -1;
     m_snap = true;
     if (m_state == QLatin1String("ready")) {
@@ -499,6 +499,30 @@ void LyricsView::retarget(bool snap) {
         l.focus.go(s.focus, t, delay, dur);
         l.hm.go(s.hm, t, delay, dur);
     }
+    qreal lo, hi;
+    scrollRange(lo, hi);
+    m_scrollTo = qBound(lo, m_scrollTo, hi);
+}
+
+// Synced lyrics stop with the first or last line in the middle of the view;
+// plain lyrics stop with the top or the end of the text on screen.
+void LyricsView::scrollRange(qreal &lo, qreal &hi) const {
+    lo = hi = 0;
+    const Line *first = nullptr, *last = nullptr;
+    for (const Line &l : m_lines) {
+        if (l.hm.to <= 0) continue; // collapsed instrumental gap
+        if (!first) first = &l;
+        last = &l;
+    }
+    if (!first) return;
+    auto height_of = [](const Line &l) { return (l.h + 2 * kPadV) * l.scale.to; };
+    if (m_synced) {
+        auto middle = [&](const Line &l) { return l.y.to + (height_of(l) - l.trail * l.scale.to) / 2; };
+        lo = qMin(0.0, height() / 2.0 - middle(*last));
+        hi = qMax(0.0, height() / 2.0 - middle(*first));
+    } else {
+        lo = qMin(0.0, height() * 0.75 - (last->y.to + height_of(*last)));
+    }
 }
 
 void LyricsView::updateTimer() {
@@ -552,16 +576,17 @@ void LyricsView::tick() {
         m_moving |= l.hover != target || l.y.moving(t) || l.alpha.moving(t) || l.scale.moving(t) || l.focus.moving(t) ||
                     l.blur.moving(t) || l.hm.moving(t);
     }
-    // Hand-scrolled offset eases back after the hold time.
-    if (m_userOff != 0) {
+    // The hand-scrolled offset glides to its target, and after the hold time
+    // synced lyrics glide back to the sung line.
+    const bool returning = m_synced && t > m_holdUntil;
+    if (returning) m_scrollTo = 0;
+    if (m_userOff != m_scrollTo) {
+        m_userOff += (m_scrollTo - m_userOff) * (1 - qExp(-dt * (returning ? 5 : 18)));
+        if (qAbs(m_userOff - m_scrollTo) < 0.5) m_userOff = m_scrollTo;
         m_moving = true;
-        if (m_synced && t > m_holdUntil) {
-            m_userOff *= qExp(-dt * 5);
-            if (qAbs(m_userOff) < 0.5) m_userOff = 0;
-        } else if (!m_synced) {
-            m_moving = false;
-        }
     }
+    // Keep ticking while the hold time runs, so the return happens when paused too.
+    if (m_synced && m_userOff != 0) m_moving = true;
     update();
     updateTimer();
 }
@@ -836,9 +861,17 @@ void LyricsView::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void LyricsView::wheelEvent(QWheelEvent *e) {
-    const qreal delta = e->pixelDelta().y() != 0 ? e->pixelDelta().y() : e->angleDelta().y() / 120.0 * 38;
-    const qreal lo = m_synced ? -m_contentH : -qMax(0.0, m_contentH - height() * 0.5);
-    m_userOff = qBound(lo, m_userOff + delta, m_synced ? m_contentH : 0.0);
+    qreal lo, hi;
+    scrollRange(lo, hi);
+    // After an idle spell the frame clock is stale; don't let the first frame jump.
+    if (!m_timer.isActive()) m_frameClock.restart();
+    if (e->pixelDelta().y() != 0) {
+        // Touchpads send fine steps already: follow the fingers directly.
+        m_scrollTo = m_userOff = qBound(lo, m_userOff + e->pixelDelta().y(), hi);
+    } else {
+        // A wheel notch moves about one line, as a glide.
+        m_scrollTo = qBound(lo, m_scrollTo + e->angleDelta().y() / 120.0 * m_base * 2, hi);
+    }
     m_holdUntil = now() + kHold;
     m_moving = true;
     updateTimer();
