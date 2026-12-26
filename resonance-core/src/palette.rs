@@ -103,8 +103,8 @@ pub fn analyze(pixels: &[u8], channels: usize, width: usize, height: usize, stri
             let i = y * stride + x * channels;
             let Some(px) = pixels.get(i..i + 3) else { continue };
             let rgb = [px[0], px[1], px[2]];
-            for k in 0..3 {
-                sum[k] += rgb[k] as f64;
+            for (total, c) in sum.iter_mut().zip(rgb) {
+                *total += c as f64;
             }
             n += 1.0;
             let (h, s, _) = rgb_to_hsl(rgb);
@@ -112,8 +112,8 @@ pub fn analyze(pixels: &[u8], channels: usize, width: usize, height: usize, stri
             if s >= MIN_SATURATION && v >= MIN_VALUE {
                 let w = (s * v) as f64;
                 let bin = ((h / 360.0 * HUE_BINS as f32) as usize).min(HUE_BINS - 1);
-                for k in 0..3 {
-                    bins[bin].0[k] += rgb[k] as f64 * w;
+                for (total, c) in bins[bin].0.iter_mut().zip(rgb) {
+                    *total += c as f64 * w;
                 }
                 bins[bin].1 += w;
             }
@@ -211,7 +211,7 @@ mod tests {
         assert!(!p.grey);
         let a = accent_from(&p);
         let (h, s, l) = rgb_to_hsl(a.bg);
-        assert!(h < 8.0 || h > 352.0, "hue {h}");
+        assert!(!(8.0..=352.0).contains(&h), "hue {h}");
         assert!(s >= 0.5 && (0.5..=0.62).contains(&l), "s {s} l {l}");
         let (_, _, lt) = rgb_to_hsl(a.text);
         assert!(lt > l + 0.1, "text accent must be lighter than the fill");
